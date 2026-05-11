@@ -1,4 +1,4 @@
-package com.Shubh.Projects.Prompt2App.entities;
+package com.Shubh.Projects.Prompt2App.entity;
 
 import lombok.AccessLevel;
 import lombok.Getter;

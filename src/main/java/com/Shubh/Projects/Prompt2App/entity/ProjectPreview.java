@@ -1,4 +1,4 @@
-package com.Shubh.Projects.Prompt2App.entities;
+package com.Shubh.Projects.Prompt2App.entity;
 
 import com.Shubh.Projects.Prompt2App.enums.PreviewStatus;
 import lombok.AccessLevel;

@@ -1,4 +1,4 @@
-package com.Shubh.Projects.Prompt2App.entities;
+package com.Shubh.Projects.Prompt2App.entity;
 
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -10,20 +10,17 @@ import java.time.Instant;
 @FieldDefaults(level = AccessLevel.PRIVATE)
 @Getter
 @Setter
-public class ProjectFile {
+public class UsageLog {
     Long id;
-
+    User user;
     Project project;
 
-    String path;
+    String action;
 
-    String fileName;
+    Integer tokensUsed;
+    Integer durationMillis;
 
-    String minIoObjectKey;
+    String metadata; // JSON of {model_used,prompt_used}
 
     Instant createdAt;
-    Instant updatedAt;
-
-    User createdBy;
-    User updatedBy;
 }

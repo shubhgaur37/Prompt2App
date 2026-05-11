@@ -1,4 +1,4 @@
-package com.Shubh.Projects.Prompt2App.entities;
+package com.Shubh.Projects.Prompt2App.entity;
 
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -10,12 +10,20 @@ import java.time.Instant;
 @FieldDefaults(level = AccessLevel.PRIVATE)
 @Getter
 @Setter
-public class ChatSession {
+public class ProjectFile {
+    Long id;
+
     Project project;
-    User user;
-    String title;
+
+    String path;
+
+    String fileName;
+
+    String minIoObjectKey;
 
     Instant createdAt;
     Instant updatedAt;
-    Instant deletedAt; // soft delete
+
+    User createdBy;
+    User updatedBy;
 }

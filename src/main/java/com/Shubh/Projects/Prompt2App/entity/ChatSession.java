@@ -1,6 +1,5 @@
-package com.Shubh.Projects.Prompt2App.entities;
+package com.Shubh.Projects.Prompt2App.entity;
 
-import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
@@ -11,16 +10,12 @@ import java.time.Instant;
 @FieldDefaults(level = AccessLevel.PRIVATE)
 @Getter
 @Setter
-public class ProjectMember {
-    ProjectMemberId id;
-
+public class ChatSession {
     Project project;
-
     User user;
+    String title;
 
-    ProjectRole role;
-
-    Instant invitedAt;
-    Instant acceptedAt;
-
+    Instant createdAt;
+    Instant updatedAt;
+    Instant deletedAt; // soft delete
 }
