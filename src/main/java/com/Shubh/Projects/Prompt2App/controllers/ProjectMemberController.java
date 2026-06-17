@@ -31,7 +31,7 @@ public class ProjectMemberController {
                 .body(projectMemberService.inviteMember(projectId, request));
     }
 
-    @PatchMapping("/memberId")
+    @PatchMapping("/{memberId}")
     public ResponseEntity<ProjectMemberResponse> updateMemberRole(
             @PathVariable Long projectId,
             @PathVariable Long memberId,
@@ -41,7 +41,7 @@ public class ProjectMemberController {
         return ResponseEntity.ok(projectMemberService.updateMemberRole(projectId, memberId, request, userId));
     }
 
-    @DeleteMapping("/memberId")
+    @DeleteMapping("/{memberId}")
     public ResponseEntity<Void> deleteProjectMember(
             @PathVariable Long projectId,
             @PathVariable Long memberId
