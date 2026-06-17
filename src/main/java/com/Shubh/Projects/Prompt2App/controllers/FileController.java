@@ -27,7 +27,7 @@ public class FileController {
         return ResponseEntity.ok(fileService.getFileTree(projectId, userId));
     }
 
-    @GetMapping("{/*path}") // to get everything after files/ . eg. src/file1.py
+    @GetMapping("/{*path}") // to get everything after files/ . eg. src/file1.py
     public ResponseEntity<FileContentResponse> getFileContent(@PathVariable Long projectId, @PathVariable String path) {
         Long userId = 1L;
         return ResponseEntity.ok(fileService.getFileContent(projectId, path, userId));
