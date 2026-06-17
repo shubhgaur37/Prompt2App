@@ -12,7 +12,7 @@
 	<artifactId>Prompt2App</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
 	<name>Prompt2App</name>
-	<description>A Platform to covert prompts to apps</description>
+	<description>A Platform to convert prompts to apps</description>
 	<url/>
 	<licenses>
 		<license/>
@@ -28,6 +28,7 @@
 	</scm>
 	<properties>
 		<java.version>21</java.version>
+		<org.mapstruct.version>1.6.3</org.mapstruct.version>
 	</properties>
 	<dependencies>
 		<dependency>
@@ -59,6 +60,13 @@
 			<artifactId>spring-boot-starter-webmvc-test</artifactId>
 			<scope>test</scope>
 		</dependency>
+
+		<dependency>
+			<groupId>org.mapstruct</groupId>
+			<artifactId>mapstruct</artifactId>
+			<version>${org.mapstruct.version}</version>
+		</dependency>
+
 	</dependencies>
 
 	<build>
@@ -71,6 +79,16 @@
 						<path>
 							<groupId>org.projectlombok</groupId>
 							<artifactId>lombok</artifactId>
+						</path>
+						<!--
+							Crucial for MapStruct and Lombok integration.
+							Ensures Lombok runs first to generate the getters, setters, and builders.
+							MapStruct can then safely read them during the same compilation phase.
+						-->
+						<path>
+							<groupId>org.mapstruct</groupId>
+							<artifactId>mapstruct-processor</artifactId>
+							<version>${org.mapstruct.version}</version>
 						</path>
 					</annotationProcessorPaths>
 				</configuration>
