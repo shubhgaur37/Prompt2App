@@ -15,8 +15,8 @@ import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
-@RequestMapping("/api/project")
-@FieldDefaults(makeFinal = true,level = AccessLevel.PRIVATE)
+@RequestMapping("/api/projects")
+@FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 public class ProjectController {
 
     ProjectService projectService;
@@ -29,7 +29,8 @@ public class ProjectController {
 
     @GetMapping("/{id}")
     public ResponseEntity<ProjectResponse> getProjectById(@PathVariable("id") Long id) {
-        return ResponseEntity.ok(projectService.getProjectByID(id));
+        Long userId = 1L;
+        return ResponseEntity.ok(projectService.getUserProjectByID(id, userId));
     }
 
     @PostMapping
