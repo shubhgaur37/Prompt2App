@@ -4,7 +4,9 @@ import com.Shubh.Projects.Prompt2App.dto.project.ProjectRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectSummaryResponse;
 import com.Shubh.Projects.Prompt2App.service.ProjectService;
+import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
+import lombok.experimental.FieldDefaults;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -14,9 +16,10 @@ import java.util.List;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/project")
+@FieldDefaults(makeFinal = true,level = AccessLevel.PRIVATE)
 public class ProjectController {
 
-    private ProjectService projectService;
+    ProjectService projectService;
 
     @GetMapping
     public ResponseEntity<List<ProjectSummaryResponse>> getMyProjects() {

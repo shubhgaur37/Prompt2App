@@ -6,16 +6,19 @@ import com.Shubh.Projects.Prompt2App.dto.auth.SignUpRequest;
 import com.Shubh.Projects.Prompt2App.dto.auth.UserProfileResponse;
 import com.Shubh.Projects.Prompt2App.service.AuthService;
 import com.Shubh.Projects.Prompt2App.service.UserService;
+import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
+import lombok.experimental.FieldDefaults;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/auth")
+@FieldDefaults(makeFinal = true,level = AccessLevel.PRIVATE)
 public class AuthController {
-    private final AuthService authService;
-    private final UserService userService;
+    AuthService authService;
+    UserService userService;
 
     @PostMapping("/signup")
     public ResponseEntity<AuthResponse> signUp(@RequestBody SignUpRequest request) {

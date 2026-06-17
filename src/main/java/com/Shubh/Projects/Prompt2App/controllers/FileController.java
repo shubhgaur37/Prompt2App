@@ -3,7 +3,9 @@ package com.Shubh.Projects.Prompt2App.controllers;
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileContentResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileNodeResponse;
 import com.Shubh.Projects.Prompt2App.service.FileService;
+import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
+import lombok.experimental.FieldDefaults;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -15,8 +17,9 @@ import java.util.List;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/projects/{projectId}/files")
+@FieldDefaults(makeFinal = true,level = AccessLevel.PRIVATE)
 public class FileController {
-    private final FileService fileService;
+    FileService fileService;
 
     @GetMapping
     public ResponseEntity<List<FileNodeResponse>> getFileTree(@PathVariable Long projectId) {

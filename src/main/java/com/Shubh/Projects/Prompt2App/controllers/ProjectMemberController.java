@@ -4,7 +4,9 @@ import com.Shubh.Projects.Prompt2App.dto.project.member.InviteMemberRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.member.ProjectMemberResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.member.updateMemberRoleRequest;
 import com.Shubh.Projects.Prompt2App.service.ProjectMemberService;
+import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
+import lombok.experimental.FieldDefaults;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -14,9 +16,10 @@ import java.util.List;
 @RestController
 @RequiredArgsConstructor
 @RequestMapping("/api/project/{id}/members")
+@FieldDefaults(makeFinal = true,level = AccessLevel.PRIVATE)
 public class ProjectMemberController {
 
-    private final ProjectMemberService projectMemberService;
+    ProjectMemberService projectMemberService;
 
     @GetMapping
     public ResponseEntity<List<ProjectMemberResponse>> getProjectMembers(@PathVariable Long projectId) {
