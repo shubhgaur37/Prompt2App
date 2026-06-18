@@ -2,7 +2,7 @@ package com.Shubh.Projects.Prompt2App.controllers;
 
 import com.Shubh.Projects.Prompt2App.dto.project.member.InviteMemberRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.member.ProjectMemberResponse;
-import com.Shubh.Projects.Prompt2App.dto.project.member.updateMemberRoleRequest;
+import com.Shubh.Projects.Prompt2App.dto.project.member.UpdateMemberRoleRequest;
 import com.Shubh.Projects.Prompt2App.service.ProjectMemberService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -31,26 +31,26 @@ public class ProjectMemberController {
     public ResponseEntity<ProjectMemberResponse> inviteMember(@PathVariable("id") Long projectId, @RequestBody InviteMemberRequest request) {
         Long userId = 1L; // Todo: Update with JWT token authentication logic later
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(projectMemberService.inviteMember(projectId, request));
+                .body(projectMemberService.inviteMember(projectId, request, userId));
     }
 
     @PatchMapping("/{memberId}")
     public ResponseEntity<ProjectMemberResponse> updateMemberRole(
-            @PathVariable Long projectId,
+            @PathVariable("id") Long projectId,
             @PathVariable("memberId") Long memberId,
-            updateMemberRoleRequest request
+            @RequestBody UpdateMemberRoleRequest request
     ) {
         Long userId = 1L;
         return ResponseEntity.ok(projectMemberService.updateMemberRole(projectId, memberId, request, userId));
     }
 
     @DeleteMapping("/{memberId}")
-    public ResponseEntity<Void> deleteProjectMember(
-            @PathVariable Long projectId,
+    public ResponseEntity<Void> removeProjectMember(
+            @PathVariable("id") Long projectId,
             @PathVariable("memberId") Long memberId
     ) {
         Long userId = 1L;
-        projectMemberService.deleteProjectMember(projectId, memberId, userId); // soft delete
+        projectMemberService.removeProjectMember(projectId, memberId, userId); // soft delete
         return ResponseEntity.noContent().build();
     }
 

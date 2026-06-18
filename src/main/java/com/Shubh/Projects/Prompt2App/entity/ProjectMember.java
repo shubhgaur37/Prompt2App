@@ -4,6 +4,7 @@ import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.Instant;
 
@@ -51,6 +52,8 @@ public class ProjectMember {
     @Column(nullable = false)
     ProjectRole role;
 
+    @CreationTimestamp
     Instant invitedAt;
+
     Instant acceptedAt;
 }

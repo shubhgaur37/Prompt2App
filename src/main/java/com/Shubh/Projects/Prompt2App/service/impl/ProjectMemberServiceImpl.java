@@ -2,12 +2,15 @@ package com.Shubh.Projects.Prompt2App.service.impl;
 
 import com.Shubh.Projects.Prompt2App.dto.project.member.InviteMemberRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.member.ProjectMemberResponse;
-import com.Shubh.Projects.Prompt2App.dto.project.member.updateMemberRoleRequest;
+import com.Shubh.Projects.Prompt2App.dto.project.member.UpdateMemberRoleRequest;
 import com.Shubh.Projects.Prompt2App.entity.Project;
 import com.Shubh.Projects.Prompt2App.entity.ProjectMember;
+import com.Shubh.Projects.Prompt2App.entity.ProjectMemberId;
+import com.Shubh.Projects.Prompt2App.entity.User;
 import com.Shubh.Projects.Prompt2App.mapper.ProjectMemberMapper;
 import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
+import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.service.ProjectMemberService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -26,6 +29,7 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
 
     ProjectMemberRepository projectMemberRepository;
     ProjectRepository projectRepository;
+    UserRepository userRepository;
     ProjectMemberMapper projectMemberMapper;
 
     @Override
@@ -47,18 +51,75 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
     }
 
     @Override
-    public ProjectMemberResponse inviteMember(Long projectId, InviteMemberRequest request) {
-        return null;
+    @Transactional
+    public ProjectMemberResponse inviteMember(Long projectId, InviteMemberRequest request, Long userId) {
+        // 1. Check owner access
+        Project project = getAccessibleProjectById(projectId, userId);
+
+        // 2. Fetch target user
+        User user = userRepository.findByEmail(request.email())
+                .orElseThrow(() -> new RuntimeException("User not found"));
+
+        // 3. Block self-invite
+        if (user.getId().equals(userId)) {
+            throw new RuntimeException("Cannot Invite Self");
+        }
+
+        // 4. Block duplicate invitations or existing members
+        ProjectMemberId memberId = new ProjectMemberId(projectId, user.getId());
+        if (projectMemberRepository.existsById(memberId)) {
+            throw new RuntimeException("User is already a member or has a pending invitation to this project");
+        }
+
+        // 5. Build and save the new member
+        ProjectMember newMember = ProjectMember.builder()
+                .id(memberId)
+                .project(project)
+                .user(user)
+                .role(request.role())
+                .build();
+
+        return projectMemberMapper.toProjectMemberResponse(projectMemberRepository.saveAndFlush(newMember));
     }
 
     @Override
-    public ProjectMemberResponse updateMemberRole(Long projectId, Long memberId, updateMemberRoleRequest request, Long userId) {
-        return null;
+    @Transactional
+    public ProjectMemberResponse updateMemberRole(Long projectId, Long memberId, UpdateMemberRoleRequest request, Long userId) {
+        // 1. Check if the caller is the owner and has access
+        getAccessibleProjectById(projectId, userId);
+
+        // 2. Prevent the owner from modifying their own role via this endpoint
+        if (memberId.equals(userId)) {
+            throw new RuntimeException("Already at the highest access level [OWNER]");
+        }
+
+        // 3. Fetch the target member using the composite key
+        ProjectMember member = projectMemberRepository.findById(new ProjectMemberId(projectId, memberId))
+                .orElseThrow(() -> new RuntimeException("Member not found in this project"));
+
+        // 4. Update the role
+        member.setRole(request.role());
+
+        // 5. Map and return the updated state
+        return projectMemberMapper.toProjectMemberResponse(projectMemberRepository.save(member));
     }
 
+    @Transactional
     @Override
-    public void deleteProjectMember(Long projectId, Long memberId, Long userId) {
+    public void removeProjectMember(Long projectId, Long memberId, Long userId) {
+        getAccessibleProjectById(projectId, userId);
 
+        // 2. Prevent the owner from removing themselves from the project
+        if (memberId.equals(userId)) {
+            throw new RuntimeException("Project Owner Removal Not Allowed");
+        }
+
+        ProjectMemberId projectMemberId = new ProjectMemberId(projectId, memberId);
+
+        if (!projectMemberRepository.existsById(projectMemberId))
+            throw new RuntimeException("Member not a part of this project");
+
+        projectMemberRepository.deleteById(new ProjectMemberId(projectId,memberId));
     }
 
     private Project getAccessibleProjectById(Long id, Long userId) {
