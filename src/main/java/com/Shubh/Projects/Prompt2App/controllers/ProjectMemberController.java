@@ -15,20 +15,20 @@ import java.util.List;
 
 @RestController
 @RequiredArgsConstructor
-@RequestMapping("/api/project/{id}/members")
+@RequestMapping("/api/projects/{id}/members")
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 public class ProjectMemberController {
 
     ProjectMemberService projectMemberService;
 
     @GetMapping
-    public ResponseEntity<List<ProjectMemberResponse>> getProjectMembers(@PathVariable Long projectId) {
+    public ResponseEntity<List<ProjectMemberResponse>> getProjectMembers(@PathVariable("id") Long projectId) {
         Long userId = 1L;
         return ResponseEntity.ok(projectMemberService.getProjectMembers(projectId, userId));
     }
 
     @PostMapping
-    public ResponseEntity<ProjectMemberResponse> inviteMember(@PathVariable Long projectId, @RequestBody InviteMemberRequest request) {
+    public ResponseEntity<ProjectMemberResponse> inviteMember(@PathVariable("id") Long projectId, @RequestBody InviteMemberRequest request) {
         Long userId = 1L; // Todo: Update with JWT token authentication logic later
         return ResponseEntity.status(HttpStatus.CREATED)
                 .body(projectMemberService.inviteMember(projectId, request));
@@ -37,7 +37,7 @@ public class ProjectMemberController {
     @PatchMapping("/{memberId}")
     public ResponseEntity<ProjectMemberResponse> updateMemberRole(
             @PathVariable Long projectId,
-            @PathVariable Long memberId,
+            @PathVariable("memberId") Long memberId,
             updateMemberRoleRequest request
     ) {
         Long userId = 1L;
@@ -47,7 +47,7 @@ public class ProjectMemberController {
     @DeleteMapping("/{memberId}")
     public ResponseEntity<Void> deleteProjectMember(
             @PathVariable Long projectId,
-            @PathVariable Long memberId
+            @PathVariable("memberId") Long memberId
     ) {
         Long userId = 1L;
         projectMemberService.deleteProjectMember(projectId, memberId, userId); // soft delete
