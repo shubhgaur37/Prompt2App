@@ -21,6 +21,14 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
+/*
+ * PREFERRED PATTERN: Establishes a read-only baseline transaction at the class level.
+ * This keeps a single Persistence Context open across the entire service method execution,
+ * eliminating LazyInitializationException errors during DTO mapping while turning off
+ * Hibernate dirty-checking for optimal read performance. Write operations explicitly
+ * override this with method-level @Transactional annotations.
+ */
+@Transactional(readOnly = true)
 public class ProjectServiceImpl implements ProjectService {
 
     ProjectRepository projectRepository;
