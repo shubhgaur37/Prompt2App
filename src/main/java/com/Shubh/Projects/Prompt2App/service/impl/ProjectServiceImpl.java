@@ -60,7 +60,7 @@ public class ProjectServiceImpl implements ProjectService {
                 .project(savedProject)
                 .user(owner)
                 .role(ProjectRole.EDITOR) // Set their role explicitly
-                .invitedAt(Instant.now())
+                .invitedAt(Instant.now()) // use the manually set timestamp instead of db level creation timestamp
                 .acceptedAt(Instant.now()) // The owner is auto-accepted
                 .build();
 
