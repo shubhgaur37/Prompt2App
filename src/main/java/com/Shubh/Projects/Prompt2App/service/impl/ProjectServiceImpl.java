@@ -4,8 +4,12 @@ import com.Shubh.Projects.Prompt2App.dto.project.ProjectRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectSummaryResponse;
 import com.Shubh.Projects.Prompt2App.entity.Project;
+import com.Shubh.Projects.Prompt2App.entity.ProjectMember;
+import com.Shubh.Projects.Prompt2App.entity.ProjectMemberId;
 import com.Shubh.Projects.Prompt2App.entity.User;
+import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
 import com.Shubh.Projects.Prompt2App.mapper.ProjectMapper;
+import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.service.ProjectService;
@@ -32,6 +36,7 @@ import java.util.List;
 public class ProjectServiceImpl implements ProjectService {
 
     ProjectRepository projectRepository;
+    ProjectMemberRepository projectMemberRepository;
     UserRepository userRepository;
     ProjectMapper projectMapper;
 
@@ -41,9 +46,28 @@ public class ProjectServiceImpl implements ProjectService {
 
         User owner = userRepository.findById(userId).orElseThrow();
 
-        Project project = Project.builder().name(request.name()).owner(owner).build();
-        // takes care of nested mappings also
-        return projectMapper.toProjectResponse(projectRepository.save(project));
+        // 1. Build and save the core Project entity
+        Project project = Project.builder()
+                .name(request.name())
+                .owner(owner)
+                .build();
+
+        Project savedProject = projectRepository.save(project);
+
+        // 2. Automatically seed the owner into the project_members table
+        ProjectMember ownerMembership = ProjectMember.builder()
+                .id(new ProjectMemberId(savedProject.getId(), owner.getId()))
+                .project(savedProject)
+                .user(owner)
+                .role(ProjectRole.EDITOR) // Set their role explicitly
+                .invitedAt(Instant.now())
+                .acceptedAt(Instant.now()) // The owner is auto-accepted
+                .build();
+
+        projectMemberRepository.save(ownerMembership);
+
+        // 3. Complete the original response mapping
+        return projectMapper.toProjectResponse(savedProject);
     }
 
     @Override
