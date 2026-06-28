@@ -39,17 +39,11 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
         // allows only owner to see project members
         getAccessibleProjectById(projectId, userId);
 
-        List<ProjectMemberResponse> projectMemberResponseList = new ArrayList<>();
-
         // get all members of project including owner
-        List<ProjectMember> projectMembers = projectMemberRepository.findAllMembersByProjectId(projectId);
-
-        projectMemberResponseList.addAll(projectMembers
+        return projectMemberRepository.findAllMembersByProjectId(projectId)
                 .stream()
                 .map(projectMemberMapper::toProjectMemberResponse)
-                .toList()
-        );
-        return projectMemberResponseList;
+                .toList();
     }
 
     @Override

@@ -8,6 +8,7 @@ import com.Shubh.Projects.Prompt2App.entity.ProjectMember;
 import com.Shubh.Projects.Prompt2App.entity.ProjectMemberId;
 import com.Shubh.Projects.Prompt2App.entity.User;
 import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
+import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.mapper.ProjectMapper;
 import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
@@ -44,7 +45,8 @@ public class ProjectServiceImpl implements ProjectService {
     @Transactional
     public ProjectResponse createProject(ProjectRequest request, Long userId) {
 
-        User owner = userRepository.findById(userId).orElseThrow();
+        User owner = userRepository.findById(userId).orElseThrow(
+                () -> new ResourceNotFoundException("User", userId.toString()));
 
         // 1. Build and save the core Project entity
         Project project = Project.builder()
@@ -58,7 +60,7 @@ public class ProjectServiceImpl implements ProjectService {
                 .id(new ProjectMemberId(savedProject.getId(), owner.getId()))
                 .project(savedProject)
                 .user(owner)
-                .role(ProjectRole.EDITOR) // Set their role explicitly
+                .role(ProjectRole.OWNER) // Set their role explicitly
                 .invitedAt(Instant.now()) // use the manually set timestamp instead of db level creation timestamp
                 .acceptedAt(Instant.now()) // The owner is auto-accepted
                 .build();
