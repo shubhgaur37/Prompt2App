@@ -6,6 +6,7 @@ import com.Shubh.Projects.Prompt2App.dto.auth.SignUpRequest;
 import com.Shubh.Projects.Prompt2App.dto.auth.UserProfileResponse;
 import com.Shubh.Projects.Prompt2App.service.AuthService;
 import com.Shubh.Projects.Prompt2App.service.UserService;
+import jakarta.validation.Valid;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -21,12 +22,12 @@ public class AuthController {
     UserService userService;
 
     @PostMapping("/signup")
-    public ResponseEntity<AuthResponse> signUp(@RequestBody SignUpRequest request) {
+    public ResponseEntity<AuthResponse> signUp(@RequestBody @Valid SignUpRequest request) {
         return ResponseEntity.ok(authService.signUp(request));
     }
 
     @PostMapping("/login")
-    public ResponseEntity<AuthResponse> login(@RequestBody LoginRequest request) {
+    public ResponseEntity<AuthResponse> login(@RequestBody @Valid LoginRequest request) {
         return ResponseEntity.ok(authService.login(request));
     }
 
