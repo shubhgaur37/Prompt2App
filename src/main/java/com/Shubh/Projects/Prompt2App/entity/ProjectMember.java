@@ -15,7 +15,9 @@ import java.time.Instant;
 @AllArgsConstructor
 @Builder
 @Entity
-@Table(name = "project_members")
+@Table(name = "project_members", indexes = {
+        @Index(name = "idx_project_members_user_id", columnList = "user_id") // for user project lookups
+})
 public class ProjectMember {
 
     @EmbeddedId
