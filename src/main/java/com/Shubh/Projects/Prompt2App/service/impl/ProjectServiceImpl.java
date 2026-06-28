@@ -49,7 +49,6 @@ public class ProjectServiceImpl implements ProjectService {
         // 1. Build and save the core Project entity
         Project project = Project.builder()
                 .name(request.name())
-                .owner(owner)
                 .build();
 
         Project savedProject = projectRepository.save(project);
@@ -72,9 +71,6 @@ public class ProjectServiceImpl implements ProjectService {
 
     @Override
     public List<ProjectSummaryResponse> getUserProjects(Long userId) {
-//        return projectRepository.findAllAccessibleByUser(userId).stream()
-//                .map(projectMapper::toProjectSummaryResponse).toList();
-
         // better way
         List<Project> userProjects = projectRepository.findAllAccessibleByUser(userId);
         return projectMapper.toListOfProjectSummaryResponse(userProjects);

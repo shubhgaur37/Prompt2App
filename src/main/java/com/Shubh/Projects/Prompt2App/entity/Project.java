@@ -14,7 +14,15 @@ import java.time.Instant;
 @AllArgsConstructor
 @NoArgsConstructor
 @Builder
-@Table(name = "Projects")
+@Table(name = "Projects", indexes = {
+        @Index(name = "idx_projects_updated_at_desc", columnList = "updated_at DESC, deleted_at"),
+
+        @Index(name = "idx_projects_deleted_at_updated_at_desc", columnList = "deleted_at, updated_at DESC")
+
+        // REDUNDANT (PostgreSQL uses the left prefix of the composite index above for standalone deleted_at queries)
+        // @Index(name = "idx_project_deleted_at", columnList = "deleted_at")
+
+})
 @Entity
 public class Project {
     @Id
@@ -23,10 +31,6 @@ public class Project {
 
     @Column(nullable = false)
     String name;
-
-    @ManyToOne // "Many" Projects To  "One" User
-    @JoinColumn(name = "owner_id", nullable = false)
-    User owner;
 
     @Builder.Default
     Boolean isPublic = false; // default: false
