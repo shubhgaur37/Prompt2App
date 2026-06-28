@@ -1,4 +1,6 @@
 package com.Shubh.Projects.Prompt2App.dto.project;
 
-public record ProjectRequest(String name) {
+import jakarta.validation.constraints.NotBlank;
+
+public record ProjectRequest(@NotBlank String name) {
 }
