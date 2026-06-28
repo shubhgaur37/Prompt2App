@@ -12,7 +12,6 @@ public interface ProjectMemberMapper {
     // Fields with identical names like 'role' and 'invitedAt' map automatically.
     @Mapping(source = "id.userId", target = "id")
     @Mapping(source = "user.name", target = "name")
-    @Mapping(source = "user.email", target = "email")
-    @Mapping(source = "user.avatarUrl", target = "avatarUrl")
+    @Mapping(source = "user.username", target = "username")
     ProjectMemberResponse toProjectMemberResponse(ProjectMember member);
 }

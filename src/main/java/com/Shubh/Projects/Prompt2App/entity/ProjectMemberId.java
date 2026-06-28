@@ -18,7 +18,7 @@ import lombok.Setter;
  * Unpacks object-oriented hierarchies so nested fields sit side-by-side in a single DB row.
  * Example: Storing a reusable "Address" object inside a "User" entity.
  * Instead of a separate table, the fields are flattened into the "users" table columns:
- * [id, name, email, street, city, zip_code]
+ * [id, name, username, street, city, zip_code]
  * * 3. CODE REUSABILITY & MULTI-PLACEMENT
  * Allows the exact same object structure to be used multiple times in the same table
  * by overriding the column names to prevent SQL name collisions.

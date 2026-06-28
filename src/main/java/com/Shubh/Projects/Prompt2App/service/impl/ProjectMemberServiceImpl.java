@@ -59,8 +59,8 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
         Project project = getAccessibleProjectById(projectId, userId);
 
         // 2. Fetch target user
-        User user = userRepository.findByEmail(request.email())
-                .orElseThrow(() -> new ResourceNotFoundException("Email", request.email()));
+        User user = userRepository.findByUsername(request.username())
+                .orElseThrow(() -> new ResourceNotFoundException("Username", request.username()));
 
         // 3. Block self-invite
         if (user.getId().equals(userId)) {

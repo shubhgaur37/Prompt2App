@@ -6,6 +6,6 @@ import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 
 public record SignUpRequest(@NotBlank String name,
-                            @Email @NotBlank String email,
+                            @NotBlank String username,
                             @NotNull @Size(min = 4, max = 50) String password) {
 }
