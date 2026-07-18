@@ -1,5 +1,6 @@
 package com.Shubh.Projects.Prompt2App.errors;
 
+import io.jsonwebtoken.JwtException;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -40,6 +41,13 @@ public class GlobalExceptionHandler {
     ResponseEntity<ApiError> handleResourceNotFoundException(ResourceNotFoundException ex) {
         ApiError apiError = new ApiError(ex.getResourceName() + " with id: " + ex.getResourceId() + " not found",
                 HttpStatus.NOT_FOUND);
+        log.error(apiError.toString(), ex);
+        return new ResponseEntity<>(apiError, apiError.status());
+    }
+
+    @ExceptionHandler(JwtException.class)
+    public ResponseEntity<ApiError> handleJwtException(JwtException ex) {
+        ApiError apiError = new ApiError(ex.getMessage(), HttpStatus.UNAUTHORIZED);
         log.error(apiError.toString(), ex);
         return new ResponseEntity<>(apiError, apiError.status());
     }

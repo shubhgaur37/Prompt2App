@@ -1,0 +1,68 @@
+package com.Shubh.Projects.Prompt2App.security;
+
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.AccessLevel;
+import lombok.RequiredArgsConstructor;
+import lombok.experimental.FieldDefaults;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
+import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.stereotype.Component;
+import org.springframework.web.filter.OncePerRequestFilter;
+import org.springframework.web.servlet.HandlerExceptionResolver;
+
+import java.io.IOException;
+
+@FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
+@RequiredArgsConstructor
+@Slf4j
+@Component
+public class JWTAuthFilter extends OncePerRequestFilter {
+    AuthUtil authUtil;
+    HandlerExceptionResolver handlerExceptionResolver;
+
+    @Override
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
+        log.info("Incoming Request Endpoint: {}", request.getRequestURI());
+
+        String requestHeaderToken = request.getHeader("Authorization");
+
+        if (requestHeaderToken == null || !requestHeaderToken.startsWith("Bearer ")) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        // fetch the JWT token
+        String jwtToken = requestHeaderToken.substring(7);
+
+
+        try {
+            // Validate the JWT and reconstruct the authenticated principal.
+            JWTUserPrincipal user = authUtil.validateAccessToken(jwtToken);
+
+            // validateAccessToken() either returns a fully reconstructed principal or
+            // throws an exception if the JWT is invalid. It never returns null, so the
+            // only remaining check is whether another authentication has already been
+            // established for this request.
+            if (SecurityContextHolder.getContext().getAuthentication() == null) {
+                UsernamePasswordAuthenticationToken authenticationToken =
+                        new UsernamePasswordAuthenticationToken(
+                                user,
+                                null,
+                                user.authorities()
+                        );
+
+                SecurityContextHolder.getContext().setAuthentication(authenticationToken);
+            }
+            // Continue processing the request after successful authentication.
+            filterChain.doFilter(request, response);
+
+        } catch (Exception ex) {
+            handlerExceptionResolver.resolveException(request, response, null, ex);
+        }
+
+    }
+}
