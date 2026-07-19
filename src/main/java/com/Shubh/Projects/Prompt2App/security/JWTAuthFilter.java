@@ -1,5 +1,6 @@
 package com.Shubh.Projects.Prompt2App.security;
 
+import io.jsonwebtoken.JwtException;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -60,7 +61,17 @@ public class JWTAuthFilter extends OncePerRequestFilter {
             // Continue processing the request after successful authentication.
             filterChain.doFilter(request, response);
 
-        } catch (Exception ex) {
+        } catch (JwtException ex) {
+
+            // Only JWT authentication failures are handled here (expired, malformed,
+            // invalid signature, etc.). These occur before the request reaches the
+            // controller, so we delegate to the global exception resolver to return a
+            // consistent JSON error response.
+            //
+            // We intentionally do not catch Exception here. Doing so would intercept
+            // all exceptions thrown during downstream request processing (controller,
+            // service, repository, etc.), preventing them from propagating naturally
+            // through Spring MVC's exception handling pipeline.
             handlerExceptionResolver.resolveException(request, response, null, ex);
         }
 
