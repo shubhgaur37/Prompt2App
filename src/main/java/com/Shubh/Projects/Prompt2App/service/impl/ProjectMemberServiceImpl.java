@@ -18,12 +18,11 @@ import com.Shubh.Projects.Prompt2App.service.ProjectMemberService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
-
-//todo: updates, owner access others
 
 @Service
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
@@ -38,9 +37,11 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
     AuthUtil authUtil;
 
     @Override
+    @PreAuthorize("@security.canViewProjectMembers(#projectId)")
     public List<ProjectMemberResponse> getProjectMembers(Long projectId) {
         Long userId = authUtil.getCurrentUserId();
-        // allows only existing members to fetch all project members
+
+        // project existence check [not soft deleted]
         getAccessibleProjectById(projectId, userId);
 
         // get all members of project including owner
@@ -52,22 +53,24 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
 
     @Override
     @Transactional
+    @PreAuthorize("@security.canManageProjectMembers(#projectId)")
     public ProjectMemberResponse inviteMember(Long projectId, InviteMemberRequest request) {
+
         Long userId = authUtil.getCurrentUserId();
-        // 1. Check owner access
+
         Project project = getAccessibleProjectById(projectId, userId);
 
         // 2. Fetch target user
-        User user = userRepository.findByUsername(request.username())
+        User userToBeInvited = userRepository.findByUsername(request.username())
                 .orElseThrow(() -> new ResourceNotFoundException("Username", request.username()));
 
         // 3. Block self-invite
-        if (user.getId().equals(userId)) {
+        if (userToBeInvited.getId().equals(userId)) {
             throw new BadRequestException("Cannot Invite Self");
         }
 
         // 4. Block duplicate invitations or existing members
-        ProjectMemberId memberId = new ProjectMemberId(projectId, user.getId());
+        ProjectMemberId memberId = new ProjectMemberId(projectId, userToBeInvited.getId());
         if (projectMemberRepository.existsById(memberId)) {
             throw new BadRequestException("User is already a member or has a pending invitation to this project");
         }
@@ -76,7 +79,7 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
         ProjectMember newMember = ProjectMember.builder()
                 .id(memberId)
                 .project(project)
-                .user(user)
+                .user(userToBeInvited)
                 .role(request.role())
                 .build();
 
@@ -85,6 +88,7 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
 
     @Override
     @Transactional
+    @PreAuthorize("@security.canManageProjectMembers(#projectId)")
     public ProjectMemberResponse updateMemberRole(Long projectId, Long memberId, UpdateMemberRoleRequest request) {
         Long userId = authUtil.getCurrentUserId();
         // 1. Check if the caller is the owner and has access
@@ -108,6 +112,7 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
 
     @Transactional
     @Override
+    @PreAuthorize("@security.canManageProjectMembers(#projectId)")
     public void removeProjectMember(Long projectId, Long memberId) {
         Long userId = authUtil.getCurrentUserId();
         getAccessibleProjectById(projectId, userId);
@@ -120,12 +125,13 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
         ProjectMemberId projectMemberId = new ProjectMemberId(projectId, memberId);
 
         if (!projectMemberRepository.existsById(projectMemberId))
-            throw new ResourceNotFoundException("Member", memberId.toString());
+            throw new ResourceNotFoundException("Project_Member", memberId.toString());
 
         projectMemberRepository.deleteById(new ProjectMemberId(projectId, memberId));
     }
 
     private Project getAccessibleProjectById(Long id, Long userId) {
-        return projectRepository.findAccessibleProjectById(id, userId).orElseThrow();
+        return projectRepository.findAccessibleProjectById(id, userId)
+                .orElseThrow(() -> new ResourceNotFoundException("Project", id.toString()));
     }
 }

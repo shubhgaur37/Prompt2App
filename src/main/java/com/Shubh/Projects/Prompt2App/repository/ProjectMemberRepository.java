@@ -2,12 +2,14 @@ package com.Shubh.Projects.Prompt2App.repository;
 
 import com.Shubh.Projects.Prompt2App.entity.ProjectMember;
 import com.Shubh.Projects.Prompt2App.entity.ProjectMemberId;
+import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface ProjectMemberRepository extends JpaRepository<ProjectMember, ProjectMemberId> {
@@ -28,4 +30,11 @@ public interface ProjectMemberRepository extends JpaRepository<ProjectMember, Pr
             WHERE pm.id.projectId = :projectId
             """)
     List<ProjectMember> findAllMembersByProjectId(@Param("projectId") Long projectId);
+
+    @Query("""
+            SELECT pm.role FROM ProjectMember pm
+            WHERE pm.id.projectId = :projectId
+            AND pm.id.userId = :userId
+            """)
+    Optional<ProjectRole> findRoleByProjectIdUserId(@Param("projectId") Long projectId, @Param("userId") Long userId);
 }
