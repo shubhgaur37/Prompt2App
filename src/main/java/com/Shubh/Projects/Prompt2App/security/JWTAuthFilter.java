@@ -36,7 +36,7 @@ public class JWTAuthFilter extends OncePerRequestFilter {
         }
 
         // fetch the JWT token
-        String jwtToken = requestHeaderToken.substring(7);
+        String jwtToken = requestHeaderToken.split("Bearer ")[1];
 
 
         try {
