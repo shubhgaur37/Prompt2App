@@ -8,11 +8,11 @@ import com.Shubh.Projects.Prompt2App.entity.ProjectMember;
 import com.Shubh.Projects.Prompt2App.entity.ProjectMemberId;
 import com.Shubh.Projects.Prompt2App.entity.User;
 import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
-import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.mapper.ProjectMapper;
 import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
+import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.ProjectService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -40,13 +40,27 @@ public class ProjectServiceImpl implements ProjectService {
     ProjectMemberRepository projectMemberRepository;
     UserRepository userRepository;
     ProjectMapper projectMapper;
+    AuthUtil authUtil;
 
     @Override
     @Transactional
-    public ProjectResponse createProject(ProjectRequest request, Long userId) {
+    public ProjectResponse createProject(ProjectRequest request) {
+        Long userId = authUtil.getCurrentUserId();
 
-        User owner = userRepository.findById(userId).orElseThrow(
-                () -> new ResourceNotFoundException("User", userId.toString()));
+//        User owner = userRepository.findById(userId).orElseThrow(
+//                () -> new ResourceNotFoundException("User", userId.toString()));
+
+        // Better : Avoids a DB query and fetching the entire user record unnecessarily
+        // getReferenceById() returns a lazy proxy without executing a SELECT.
+        // We only need the owner's ID to establish the relationship, so loading
+        // the complete User entity is unnecessary. Accessing non-ID fields later
+        // (e.g. owner.getName()) would initialize the proxy and fetch the entity
+        // from the database. This is safe because the authenticated userId comes
+        // from a validated JWT. (If a user were deleted after the JWT was issued,
+        // the relationship could no longer be created since the referenced User
+        // would not exist, typically resulting in a foreign key constraint
+        // violation. Handling this scenario is intentionally out of scope.)
+        User owner = userRepository.getReferenceById(userId);
 
         // 1. Build and save the core Project entity
         Project project = Project.builder()
@@ -72,21 +86,24 @@ public class ProjectServiceImpl implements ProjectService {
     }
 
     @Override
-    public List<ProjectSummaryResponse> getUserProjects(Long userId) {
+    public List<ProjectSummaryResponse> getUserProjects() {
+        Long userId = authUtil.getCurrentUserId();
         // better way
-        List<Project> userProjects = projectRepository.findAllAccessibleByUser(userId);
+        List<Project> userProjects = projectRepository.findAllProjectsAccessibleByUser(userId);
         return projectMapper.toListOfProjectSummaryResponse(userProjects);
     }
 
     @Override
-    public ProjectResponse getUserProjectByID(Long id, Long userId) {
+    public ProjectResponse getUserProjectByID(Long id) {
+        Long userId = authUtil.getCurrentUserId();
         Project project = getAccessibleProjectById(id, userId);
         return projectMapper.toProjectResponse(project);
     }
 
     @Override
     @Transactional
-    public ProjectResponse updateProject(Long id, ProjectRequest request, Long userId) {
+    public ProjectResponse updateProject(Long id, ProjectRequest request) {
+        Long userId = authUtil.getCurrentUserId();
         Project project = getAccessibleProjectById(id, userId);
         project.setName(request.name());
         /*
@@ -102,7 +119,8 @@ public class ProjectServiceImpl implements ProjectService {
 
     @Override
     @Transactional
-    public void softDeleteProject(Long id, Long userId) {
+    public void softDeleteProject(Long id) {
+        Long userId = authUtil.getCurrentUserId();
         Project project = getAccessibleProjectById(id, userId);
         project.setDeletedAt(Instant.now());
     }

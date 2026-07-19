@@ -1,8 +1,9 @@
 package com.Shubh.Projects.Prompt2App.dto.project;
 
-import com.Shubh.Projects.Prompt2App.dto.auth.UserProfileResponse;
-
 import java.time.Instant;
 
-public record ProjectResponse(Long id, String name, Instant createdAt, Instant updatedAt, UserProfileResponse owner) {
+public record ProjectResponse(Long id,
+                              String name,
+                              Instant createdAt,
+                              Instant updatedAt) {
 }

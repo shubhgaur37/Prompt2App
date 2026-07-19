@@ -13,6 +13,7 @@ import com.Shubh.Projects.Prompt2App.mapper.ProjectMemberMapper;
 import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
+import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.ProjectMemberService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +22,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.List;
+
+//todo: updates, owner access others
 
 @Service
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
@@ -32,10 +35,12 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
     ProjectRepository projectRepository;
     UserRepository userRepository;
     ProjectMemberMapper projectMemberMapper;
+    AuthUtil authUtil;
 
     @Override
-    public List<ProjectMemberResponse> getProjectMembers(Long projectId, Long userId) {
-        // allows only owner to see project members
+    public List<ProjectMemberResponse> getProjectMembers(Long projectId) {
+        Long userId = authUtil.getCurrentUserId();
+        // allows only existing members to fetch all project members
         getAccessibleProjectById(projectId, userId);
 
         // get all members of project including owner
@@ -47,7 +52,8 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
 
     @Override
     @Transactional
-    public ProjectMemberResponse inviteMember(Long projectId, InviteMemberRequest request, Long userId) {
+    public ProjectMemberResponse inviteMember(Long projectId, InviteMemberRequest request) {
+        Long userId = authUtil.getCurrentUserId();
         // 1. Check owner access
         Project project = getAccessibleProjectById(projectId, userId);
 
@@ -79,7 +85,8 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
 
     @Override
     @Transactional
-    public ProjectMemberResponse updateMemberRole(Long projectId, Long memberId, UpdateMemberRoleRequest request, Long userId) {
+    public ProjectMemberResponse updateMemberRole(Long projectId, Long memberId, UpdateMemberRoleRequest request) {
+        Long userId = authUtil.getCurrentUserId();
         // 1. Check if the caller is the owner and has access
         getAccessibleProjectById(projectId, userId);
 
@@ -101,7 +108,8 @@ public class ProjectMemberServiceImpl implements ProjectMemberService {
 
     @Transactional
     @Override
-    public void removeProjectMember(Long projectId, Long memberId, Long userId) {
+    public void removeProjectMember(Long projectId, Long memberId) {
+        Long userId = authUtil.getCurrentUserId();
         getAccessibleProjectById(projectId, userId);
 
         // 2. Prevent the owner from removing themselves from the project
