@@ -1,4 +1,4 @@
-package com.Shubh.Projects.Prompt2App.controllers;
+package com.Shubh.Projects.Prompt2App.controller;
 
 import com.Shubh.Projects.Prompt2App.dto.subscription.PlanLimitsResponse;
 import com.Shubh.Projects.Prompt2App.dto.subscription.UsageTodayResponse;

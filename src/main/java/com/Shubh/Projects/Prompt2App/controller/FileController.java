@@ -1,4 +1,4 @@
-package com.Shubh.Projects.Prompt2App.controllers;
+package com.Shubh.Projects.Prompt2App.controller;
 
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileContentResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileNodeResponse;
