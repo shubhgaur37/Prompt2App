@@ -1,9 +1,6 @@
 package com.Shubh.Projects.Prompt2App.entity;
 
-import jakarta.persistence.Entity;
-import jakarta.persistence.GeneratedValue;
-import jakarta.persistence.GenerationType;
-import jakarta.persistence.Id;
+import jakarta.persistence.*;
 import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
@@ -18,7 +15,10 @@ public class Plan {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     Long id;
     String name;
+
+    @Column(unique = true)
     String stripePriceId;
+
     Integer maxProjects;
     Integer maxTokensPerDay; // max tokens allowed per day
     Integer maxPreviews; // the number of previews allowed per plan
