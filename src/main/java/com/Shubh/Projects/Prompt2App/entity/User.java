@@ -28,6 +28,8 @@ public class User implements UserDetails {
     String username; // to allow usernames , avoid tying the user to an username
     String password;
     String name;
+    @Column(unique = true)
+    String stripeCustomerId;
     @CreationTimestamp
     Instant createdAt;
     @UpdateTimestamp
@@ -38,5 +40,9 @@ public class User implements UserDetails {
     @Override
     public Collection<? extends GrantedAuthority> getAuthorities() {
         return List.of();
+    }
+
+    public boolean hasStripeCustomerID(){
+        return stripeCustomerId == null || stripeCustomerId.isEmpty();
     }
 }
