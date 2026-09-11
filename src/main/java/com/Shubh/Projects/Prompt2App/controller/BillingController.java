@@ -32,14 +32,15 @@ public class BillingController {
         return ResponseEntity.ok(subscriptionService.getCurrentSubscription(userId));
     }
 
-    @PostMapping("/api/stripe/checkout")
+    // Making payment gateways agnostic to payment provider
+    @PostMapping("/api/payments/checkout")
     public ResponseEntity<CheckoutResponse> createCheckoutResponse(@RequestBody CheckoutRequest request) {
         Long userId = 1L;
         // not creating anything in the database currently
         return ResponseEntity.ok(subscriptionService.createCheckoutSessionUrl(request, userId));
     }
 
-    @PostMapping("/api/stripe/portal")
+    @PostMapping("/api/payments/portal")
     public ResponseEntity<PortalResponse> openCustomerPortal() {
         Long userId = 1L;
         return ResponseEntity.ok(subscriptionService.openCustomerPortal(userId));
