@@ -7,8 +7,4 @@ import com.Shubh.Projects.Prompt2App.dto.subscription.SubscriptionResponse;
 
 public interface SubscriptionService {
     SubscriptionResponse getCurrentSubscription();
-
-    CheckoutResponse createCheckoutSessionUrl(CheckoutRequest request);
-
-    PortalResponse openCustomerPortal();
 }

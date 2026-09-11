@@ -2,6 +2,7 @@ package com.Shubh.Projects.Prompt2App.controller;
 
 import com.Shubh.Projects.Prompt2App.dto.subscription.*;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
+import com.Shubh.Projects.Prompt2App.service.PaymentProcessor;
 import com.Shubh.Projects.Prompt2App.service.PlanService;
 import com.Shubh.Projects.Prompt2App.service.SubscriptionService;
 import lombok.AccessLevel;
@@ -21,6 +22,7 @@ import java.util.List;
 public class BillingController {
     PlanService planService;
     SubscriptionService subscriptionService;
+    PaymentProcessor paymentProcessor;
 
 
     @GetMapping("/api/plans")
@@ -37,12 +39,12 @@ public class BillingController {
     @PostMapping("/api/payments/checkout")
     public ResponseEntity<CheckoutResponse> createCheckoutResponse(@RequestBody CheckoutRequest request) {
         // not creating anything in the database currently
-        return ResponseEntity.ok(subscriptionService.createCheckoutSessionUrl(request));
+        return ResponseEntity.ok(paymentProcessor.createCheckoutSessionUrl(request));
     }
 
     @PostMapping("/api/payments/portal")
     public ResponseEntity<PortalResponse> openCustomerPortal() {
-        return ResponseEntity.ok(subscriptionService.openCustomerPortal());
+        return ResponseEntity.ok(paymentProcessor.openCustomerPortal());
     }
 
 }
