@@ -7,4 +7,5 @@ import com.Shubh.Projects.Prompt2App.dto.subscription.PortalResponse;
 public interface PaymentProcessor {
     CheckoutResponse createCheckoutSessionUrl(CheckoutRequest request);
     PortalResponse openCustomerPortal();
+    String handlePaymentWebhookEvents(String payload, String signatureHeader);
 }
