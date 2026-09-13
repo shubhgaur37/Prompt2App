@@ -55,12 +55,13 @@ public class StripePaymentProcessor implements PaymentProcessor {
 
         try {
             if (user.hasStripeCustomerID()){
-                params.setCustomerEmail(user.getUsername()+"@xyz.com");
-                // we will populate the stripe customer id later when we receive a successful
-                // webhook request
+                params.setCustomer(user.getStripeCustomerId());
             }
             else{
-                params.setCustomer(user.getStripeCustomerId());
+                // should be a valid email
+                params.setCustomerEmail(user.getUsername());
+                // we will populate the stripe customer id later when we receive a successful
+                // webhook request
             }
 
             // API call to stripe server
@@ -77,4 +78,10 @@ public class StripePaymentProcessor implements PaymentProcessor {
     public PortalResponse openCustomerPortal() {
         return null;
     }
+
+    @Override
+    public String handlePaymentWebhookEvents(String payload, String signatureHeader) {
+        return null;
+    }
+
 }

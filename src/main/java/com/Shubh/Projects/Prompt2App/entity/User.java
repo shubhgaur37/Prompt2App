@@ -43,6 +43,6 @@ public class User implements UserDetails {
     }
 
     public boolean hasStripeCustomerID(){
-        return stripeCustomerId == null || stripeCustomerId.isEmpty();
+        return stripeCustomerId != null && !stripeCustomerId.isBlank();
     }
 }
