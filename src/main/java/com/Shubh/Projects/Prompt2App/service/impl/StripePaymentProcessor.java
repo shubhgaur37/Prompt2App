@@ -5,59 +5,77 @@ import com.Shubh.Projects.Prompt2App.dto.subscription.CheckoutResponse;
 import com.Shubh.Projects.Prompt2App.dto.subscription.PortalResponse;
 import com.Shubh.Projects.Prompt2App.entity.Plan;
 import com.Shubh.Projects.Prompt2App.entity.User;
+import com.Shubh.Projects.Prompt2App.enums.SubscriptionStatus;
 import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.repository.PlanRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.PaymentProcessor;
+import com.Shubh.Projects.Prompt2App.service.SubscriptionService;
+import com.stripe.exception.SignatureVerificationException;
 import com.stripe.exception.StripeException;
+import com.stripe.model.*;
 import com.stripe.model.checkout.Session;
+import com.stripe.net.Webhook;
 import com.stripe.param.checkout.SessionCreateParams;
+import jakarta.servlet.http.HttpServletRequest;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
+import org.springframework.util.StreamUtils;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.Collections;
+import java.util.Map;
 
 
 @Service
 @RequiredArgsConstructor
 @FieldDefaults(level = AccessLevel.PRIVATE)
+@Slf4j
 public class StripePaymentProcessor implements PaymentProcessor {
     final AuthUtil authUtil;
+    final SubscriptionService subscriptionService;
     final PlanRepository planRepository;
     final UserRepository userRepository;
 
     @Value("${client.url}")
     String frontendUrl;
 
+    @Value("${stripe.webhook.secret}")
+    String webhookSecret;
+
     @Override
     public CheckoutResponse createCheckoutSessionUrl(CheckoutRequest request) {
         Plan plan = planRepository.findById(request.planId())
-                .orElseThrow(()-> new ResourceNotFoundException("Plan",request.planId().toString()));
+                .orElseThrow(() -> new ResourceNotFoundException("Plan", request.planId().toString()));
 
         Long userId = authUtil.getCurrentUserId();
-        User user = userRepository.findById(userId).orElseThrow(()-> new ResourceNotFoundException("User",userId.toString()));
+        User user = userRepository.findById(userId).orElseThrow(() -> new ResourceNotFoundException("User", userId.toString()));
         SessionCreateParams.Builder params = SessionCreateParams.builder()
                 .addLineItem(SessionCreateParams.LineItem.builder().setPrice(plan.getStripePriceId()).setQuantity(1L).build())
                 .setMode(SessionCreateParams.Mode.SUBSCRIPTION)
                 .setSubscriptionData(SessionCreateParams.SubscriptionData.builder()
                         .setBillingMode(SessionCreateParams.SubscriptionData.BillingMode.builder()
-                                        .setType(SessionCreateParams.SubscriptionData.BillingMode.Type.FLEXIBLE).build()
-                ).build())
+                                .setType(SessionCreateParams.SubscriptionData.BillingMode.Type.FLEXIBLE).build()
+                        ).build())
                 // redirect to frontend url
                 .setSuccessUrl(frontendUrl + "/success.html?session_id={CHECKOUT_SESSION_ID}")
                 .setCancelUrl(frontendUrl + "/cancel.html")
                 // putting metadata that comes when the webhook is called from Stripe
                 // helps in identifying who initiated the payment
-                .putMetadata("user_id",userId.toString())
-                .putMetadata("plan_id",plan.getId().toString());
+                .putMetadata("user_id", userId.toString())
+                .putMetadata("plan_id", plan.getId().toString());
 
         try {
-            if (user.hasStripeCustomerID()){
+            if (user.hasStripeCustomerID()) {
                 params.setCustomer(user.getStripeCustomerId());
-            }
-            else{
+            } else {
                 // should be a valid email
                 params.setCustomerEmail(user.getUsername());
                 // we will populate the stripe customer id later when we receive a successful
@@ -80,8 +98,293 @@ public class StripePaymentProcessor implements PaymentProcessor {
     }
 
     @Override
-    public String handlePaymentWebhookEvents(String payload, String signatureHeader) {
+    public void handlePaymentWebhookEvents(HttpServletRequest request) {
+        String payload;
+        String sigHeader;
+
+        // 1. Read the raw request body without altering whitespace or line breaks
+        // Preserving raw bytes is strictly required for cryptographic signature verification
+        try {
+            payload = StreamUtils.copyToString(request.getInputStream(), StandardCharsets.UTF_8);
+            sigHeader = request.getHeader("Stripe-Signature");
+        } catch (IOException e) {
+            log.error("Failed to read webhook payload stream: {}", e.getMessage());
+            throw new IllegalArgumentException("Invalid payload stream", e);
+        }
+
+        // 2. Validate cryptographic signature against the secret
+        Event event;
+        try {
+            event = Webhook.constructEvent(payload, sigHeader, webhookSecret);
+        } catch (SignatureVerificationException e) {
+            log.error("Stripe webhook signature verification failed: {}", e.getMessage());
+            // Throws exception that resolves to HTTP 400 (Client Error) to avoid Stripe retries on bad requests
+            throw new IllegalArgumentException("Invalid Stripe signature", e);
+        }
+
+        String eventType = event.getType();
+
+        // 3. Deserialize the Stripe payload object
+        EventDataObjectDeserializer deserializer = event.getDataObjectDeserializer();
+        StripeObject stripeObject = null;
+
+        if (deserializer.getObject().isPresent()) {
+            // Standard deserialization successful
+            stripeObject = deserializer.getObject().get();
+        } else {
+            // Fallback for API version mismatches or unrecognized schema changes
+            try {
+                stripeObject = deserializer.deserializeUnsafe();
+            } catch (Exception e) {
+                log.error("CRITICAL: Unsafe deserialization threw exception for event ID: {}. Event Type: {}. Raw Payload: {}",
+                        event.getId(), eventType, event.toJson(), e);
+                throw new IllegalStateException("Deserialization failed for event " + event.getId(), e);
+            }
+
+            // Null check placed OUTSIDE the try-catch block to prevent double-logging
+            if (stripeObject == null) {
+                log.error("CRITICAL: Unsafe deserialization yielded null for event ID: {}. Event Type: {}. Raw Payload: {}",
+                        event.getId(), eventType, event.toJson());
+                throw new IllegalStateException("Deserialization yielded null for event " + event.getId());
+            }
+        }
+
+        log.debug("Handling stripe event: {}", eventType);
+
+        // 4. Safely extract metadata from compatible event objects
+        Map<String, String> metadata = extractMetadata(stripeObject);
+
+        // 5. Dispatch events to domain operations based on subscription lifecycle
+        // Unhandled exceptions bubble up to trigger HTTP 500 for Stripe-level retries
+        switch (eventType) {
+            case "checkout.session.completed" -> handleCheckoutSessionCompleted((Session) stripeObject, metadata); // one-time, on checkout completed
+
+            case "customer.subscription.updated" -> handleCustomerSubscriptionUpdated((Subscription) stripeObject); // when user cancels, upgrades or any updates
+
+            case "customer.subscription.deleted" -> handleCustomerSubscriptionDeleted((Subscription) stripeObject);// when subscription ends, revoke the access
+
+            case "invoice.paid" -> handleInvoicePaid((Invoice) stripeObject); // when invoice is paid
+
+            case "invoice.payment_failed" -> handleInvoicePaymentFailed((Invoice) stripeObject); // when invoice is not paid, mark as PAST_DUE
+
+            default -> log.debug("Ignoring unhandled event type: {}", eventType);
+        }
+    }
+
+    /**
+     * Handles checkout.session.completed event.
+     * Guaranteed non-null Session object by caller.
+     *
+     * NOTE ON TRANSACTIONALITY:
+     * This method is intentionally NOT annotated with @Transactional.
+     * 1. Self-Invocation Bypass: Private/internal method calls bypass Spring's AOP proxies,
+     *    making @Transactional inactive here anyway.
+     * 2. Resource Protection: Keeping the webhook orchestrator non-transactional avoids holding
+     *    open DB connections during HTTP stream reading, signature verification, and parsing.
+     * 3. Atomicity & Rollback: Database mutations (including updating user.stripeCustomerId) are
+     *    delegated to SubscriptionService.activateSubscription(), which runs inside a single
+     *    @Transactional boundary. If an error occurs, the entire state rolls back atomically,
+     *    triggering an HTTP 500 response for Stripe to retry safely.
+     */
+    private void handleCheckoutSessionCompleted(Session session, Map<String, String> metadata) {
+        String userIdStr = metadata.get("user_id");
+        String planIdStr = metadata.get("plan_id");
+
+        // Guard against missing metadata (e.g. manual dashboard checkouts or CLI triggers without flags)
+        if (userIdStr == null || planIdStr == null) {
+            log.error("Checkout Session ID {} missing required metadata (user_id/plan_id). Acknowledging 200 OK.", session.getId());
+            return;
+        }
+
+        Long userId = Long.parseLong(userIdStr);
+        Long planId = Long.parseLong(planIdStr);
+
+        String subscriptionId = session.getSubscription();
+        String customerId = session.getCustomer();
+
+        if (subscriptionId == null || customerId == null) {
+            log.error("Checkout Session ID {} missing subscriptionId or customerId.", session.getId());
+            return;
+        }
+
+        // Delegate ALL atomic database updates (User & Subscription) to domain layer
+        subscriptionService.activateSubscription(userId, planId, subscriptionId, customerId);
+    }
+
+    /**
+     * Handles customer.subscription.updated event.
+     * Guaranteed non-null Subscription object by caller.
+     */
+    private void handleCustomerSubscriptionUpdated(Subscription subscription) {
+        String subscriptionId = subscription.getId();
+        if (subscriptionId == null) {
+            log.error("Received customer.subscription.updated with missing subscription ID.");
+            return; // Missing ID is a permanent bad payload -> 200 OK (no retry)
+        }
+
+        // Guard against out-of-order execution (Race Condition)
+        if (!subscriptionService.subscriptionExists(subscriptionId)) {
+            log.warn("Subscription {} not found in DB. Race condition with checkout.session.completed; throwing exception to trigger Stripe retry.", subscriptionId);
+            // Throwing triggers HTTP 500 -> Stripe will retry delivery in a few seconds
+            throw new IllegalStateException("Subscription " + subscriptionId + " not found yet. Retrying via webhook backoff.");
+        }
+
+        SubscriptionStatus status = mapStripeStatusToEnum(subscription.getStatus());
+        if (status == null) {
+            log.warn("Unknown status '{}' for subscription {}", subscription.getStatus(), subscriptionId);
+            return;
+        }
+
+        SubscriptionItem item = subscription.getItems().getData().getFirst();
+        Instant periodStart = toInstant(item.getCurrentPeriodStart());
+        Instant periodEnd = toInstant(item.getCurrentPeriodEnd());
+
+        Long planId = resolvePlanId(item.getPrice()); //check null in service code
+
+        subscriptionService.updateSubscription(
+                subscriptionId,
+                status,
+                periodStart,
+                periodEnd,
+                subscription.getCancelAtPeriodEnd(),
+                planId
+        );
+    }
+
+    /**
+     * Handles customer.subscription.deleted event.
+     * Guaranteed non-null Subscription object by caller.
+     */
+    private void handleCustomerSubscriptionDeleted(Subscription subscription) {
+        // Null guard protects against mock CLI payloads or deserialization edge cases
+        // to prevent downstream NullPointerExceptions and invalid database queries.
+        String subscriptionId = subscription.getId();
+        if (subscriptionId == null) {
+            log.error("Received customer.subscription.deleted with missing subscription ID.");
+            return;
+        }
+
+        if (!subscriptionService.subscriptionExists(subscriptionId)) {
+            log.warn("Subscription {} not found in DB during deletion event. Ignoring.", subscriptionId);
+            return;
+        }
+
+        subscriptionService.cancelSubscription(subscriptionId);
+    }
+
+    /**
+     * Handles invoice.paid events for recurring subscription renewals.
+     * Guaranteed non-null Invoice object by caller.
+     */
+    private void handleInvoicePaid(Invoice invoice) {
+        // 1. Direct local payload extraction (no blocking API call needed)
+        String subscriptionId = extractSubscriptionId(invoice);
+        if (subscriptionId == null) {
+            log.debug("Invoice {} is not associated with a subscription. Skipping.", invoice.getId());
+            return;
+        }
+
+        // 2. Race condition guard: throw 500 to trigger Stripe retry backoff if checkout session isn't committed yet
+        if (!subscriptionService.subscriptionExists(subscriptionId)) {
+            log.warn("Subscription {} not found in DB for invoice.paid. Retrying via webhook backoff.", subscriptionId);
+            throw new IllegalStateException("Subscription " + subscriptionId + " not initialized yet.");
+        }
+
+        // 3. Extract the active service billing period from the root invoice object
+        Instant periodStart = toInstant(invoice.getPeriodStart());
+        Instant periodEnd = toInstant(invoice.getPeriodEnd());
+
+        // 4. Atomically extend subscription service access in the domain layer
+        subscriptionService.renewSubscriptionPeriod(
+                subscriptionId,
+                periodStart,
+                periodEnd
+        );
+    }
+
+    /**
+     * Handles invoice.payment_failed events.
+     * Updates active subscriptions to PAST_DUE while leaving INCOMPLETE checkouts intact.
+     */
+    private void handleInvoicePaymentFailed(Invoice invoice) {
+        // 1. Direct local payload extraction
+        String subscriptionId = extractSubscriptionId(invoice);
+        if (subscriptionId == null) {
+            log.debug("Invoice {} is not associated with a subscription. Skipping.", invoice.getId());
+            return;
+        }
+
+        // 2. Race condition guard: trigger HTTP 500 retry if checkout record hasn't landed in DB yet
+        if (!subscriptionService.subscriptionExists(subscriptionId)) {
+            log.warn("Subscription {} not found in DB for invoice.payment_failed. Retrying via webhook backoff.", subscriptionId);
+            throw new IllegalStateException("Subscription " + subscriptionId + " not initialized yet.");
+        }
+
+        // 3. Delegate status update logic to domain layer
+        subscriptionService.markSubscriptionPaymentFailed(subscriptionId);
+    }
+    private SubscriptionStatus mapStripeStatusToEnum(String status) {
+        return switch (status) {
+            case "active" -> SubscriptionStatus.ACTIVE;
+            case "trialing" -> SubscriptionStatus.TRIAL;
+            case "past_due", "unpaid", "paused", "incomplete_expired" -> SubscriptionStatus.PAST_DUE;
+            case "canceled" -> SubscriptionStatus.CANCELLED;
+            case "incomplete" -> SubscriptionStatus.INCOMPLETE;
+            default -> {
+                log.warn("Unmapped Stripe status: {}", status);
+                yield null;
+            }
+        };
+    }
+
+    /**
+     * Safely extracts metadata from dynamic Stripe objects.
+     */
+    private Map<String, String> extractMetadata(StripeObject stripeObject) {
+        if (stripeObject instanceof Session session) {
+            return session.getMetadata() != null ? session.getMetadata() : Collections.emptyMap();
+        } else if (stripeObject instanceof Subscription subscription) {
+            return subscription.getMetadata() != null ? subscription.getMetadata() : Collections.emptyMap();
+        }
+        return Collections.emptyMap();
+    }
+
+    private Instant toInstant(Long epoch) {
+        return epoch != null ? Instant.ofEpochSecond(epoch) : null;
+    }
+
+    private Long resolvePlanId(Price price) {
+        if (price == null || price.getId() == null) return null;
+        return planRepository.findByStripePriceId(price.getId())
+                .map(Plan::getId)
+                .orElse(null);
+    }
+
+    /**
+     * Safely extracts subscription ID from line items or direct SDK properties.
+     */
+    private String extractSubscriptionId(Invoice invoice) {
+        // 1. Primary source: Line items (guaranteed String subscription ID across all SDK versions)
+        if (invoice.getLines() != null
+                && invoice.getLines().getData() != null
+                && !invoice.getLines().getData().isEmpty()) {
+
+            InvoiceLineItem lineItem = invoice.getLines().getData().get(0);
+            if (lineItem.getSubscription() != null) {
+                return lineItem.getSubscription();
+            }
+        }
+
+        // 2. Fallback: Check parent details (for newer API versions)
+        if (invoice.getParent() != null && invoice.getParent().getSubscriptionDetails() != null) {
+            return invoice.getParent().getSubscriptionDetails().getSubscription();
+        }
+
         return null;
     }
 
+
+
 }
+
+
