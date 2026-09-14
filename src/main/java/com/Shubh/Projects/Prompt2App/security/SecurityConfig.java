@@ -30,6 +30,7 @@ public class SecurityConfig {
                         sessionConfig.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(routeConfig ->
                         routeConfig.requestMatchers("/api/auth/**").permitAll()
+                                .requestMatchers("/webhooks/payments").permitAll()
                                 // Explicitly lock remaining routes to ensure clear code readability
                                 // and prevent accidental exposure if custom security filters are added later.
                                 .anyRequest().authenticated())
