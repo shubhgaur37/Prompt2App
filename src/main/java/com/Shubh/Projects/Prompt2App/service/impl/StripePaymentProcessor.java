@@ -192,23 +192,33 @@ public class StripePaymentProcessor implements PaymentProcessor {
 
         // Guard against missing metadata (e.g. manual dashboard checkouts or CLI triggers without flags)
         if (userIdStr == null || planIdStr == null) {
-            log.error("Checkout Session ID {} missing required metadata (user_id/plan_id). Acknowledging 200 OK.", session.getId());
+            log.warn("Checkout Session ID {} missing required metadata (user_id/plan_id). Acknowledging 200 OK.", session.getId());
             return;
         }
 
-        Long userId = Long.parseLong(userIdStr);
-        Long planId = Long.parseLong(planIdStr);
+        // 2. Safe parsing of numeric IDs
+        Long userId;
+        Long planId;
+        try {
+            userId = Long.parseLong(userIdStr);
+            planId = Long.parseLong(planIdStr);
+        } catch (NumberFormatException e) {
+            log.error("Invalid user_id [{}] or plan_id [{}] format in session metadata for Session ID: {}",
+                    userIdStr, planIdStr, session.getId(), e);
+            // Return without throwing to prevent Stripe from retrying invalid data
+            return;
+        }
 
         String subscriptionId = session.getSubscription();
         String customerId = session.getCustomer();
 
         if (subscriptionId == null || customerId == null) {
-            log.error("Checkout Session ID {} missing subscriptionId or customerId.", session.getId());
+            log.warn("Checkout Session ID {} missing subscriptionId or customerId.", session.getId());
             return;
         }
 
         // Delegate ALL atomic database updates (User & Subscription) to domain layer
-        subscriptionService.activateSubscription(userId, planId, subscriptionId, customerId);
+        subscriptionService.activateSubscription(userId, planId, subscriptionId);
     }
 
     /**
@@ -225,11 +235,12 @@ public class StripePaymentProcessor implements PaymentProcessor {
         // Guard against out-of-order execution (Race Condition)
         if (!subscriptionService.subscriptionExists(subscriptionId)) {
             log.warn("Subscription {} not found in DB. Race condition with checkout.session.completed; throwing exception to trigger Stripe retry.", subscriptionId);
-            // Throwing triggers HTTP 500 -> Stripe will retry delivery in a few seconds
+            // Throwing triggers 4XX error code -> Stripe will retry delivery
             throw new IllegalStateException("Subscription " + subscriptionId + " not found yet. Retrying via webhook backoff.");
         }
 
         SubscriptionStatus status = mapStripeStatusToEnum(subscription.getStatus());
+
         if (status == null) {
             log.warn("Unknown status '{}' for subscription {}", subscription.getStatus(), subscriptionId);
             return;
@@ -249,6 +260,7 @@ public class StripePaymentProcessor implements PaymentProcessor {
                 subscription.getCancelAtPeriodEnd(),
                 planId
         );
+
     }
 
     /**
@@ -264,6 +276,7 @@ public class StripePaymentProcessor implements PaymentProcessor {
             return;
         }
 
+        // todo: test during db flow
         if (!subscriptionService.subscriptionExists(subscriptionId)) {
             log.warn("Subscription {} not found in DB during deletion event. Ignoring.", subscriptionId);
             return;
