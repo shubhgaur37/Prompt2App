@@ -6,8 +6,10 @@ import com.Shubh.Projects.Prompt2App.dto.subscription.PortalResponse;
 import com.Shubh.Projects.Prompt2App.entity.Plan;
 import com.Shubh.Projects.Prompt2App.entity.User;
 import com.Shubh.Projects.Prompt2App.enums.SubscriptionStatus;
+import com.Shubh.Projects.Prompt2App.errors.BadRequestException;
 import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.repository.PlanRepository;
+import com.Shubh.Projects.Prompt2App.repository.SubscriptionRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.PaymentProcessor;
@@ -31,6 +33,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.Collections;
+import java.util.List;
 import java.util.Map;
 
 
@@ -43,6 +46,7 @@ public class StripePaymentProcessor implements PaymentProcessor {
     final SubscriptionService subscriptionService;
     final PlanRepository planRepository;
     final UserRepository userRepository;
+    final SubscriptionRepository subscriptionRepository;
 
     @Value("${client.url}")
     String frontendUrl;
@@ -52,11 +56,15 @@ public class StripePaymentProcessor implements PaymentProcessor {
 
     @Override
     public CheckoutResponse createCheckoutSessionUrl(CheckoutRequest request) {
+        // check if plan id exists in DB
         Plan plan = planRepository.findById(request.planId())
                 .orElseThrow(() -> new ResourceNotFoundException("Plan", request.planId().toString()));
 
         Long userId = authUtil.getCurrentUserId();
-        User user = userRepository.findById(userId).orElseThrow(() -> new ResourceNotFoundException("User", userId.toString()));
+        User user = getUser(userId);
+        // validate for an active subscription in DB
+        validateCanInitiateCheckout(user);
+
         SessionCreateParams.Builder params = SessionCreateParams.builder()
                 .addLineItem(SessionCreateParams.LineItem.builder().setPrice(plan.getStripePriceId()).setQuantity(1L).build())
                 .setMode(SessionCreateParams.Mode.SUBSCRIPTION)
@@ -94,7 +102,27 @@ public class StripePaymentProcessor implements PaymentProcessor {
 
     @Override
     public PortalResponse openCustomerPortal() {
-        return null;
+        Long userId = authUtil.getCurrentUserId();
+        User user = getUser(userId);
+        String stripeCustomerId = user.getStripeCustomerId();
+        if (stripeCustomerId == null || stripeCustomerId.isEmpty()) {
+            throw new BadRequestException("User does not have a Stripe Customer ID");
+        }
+
+        try {
+            var portalSession = com.stripe.model.billingportal.Session.create(
+                    com.stripe.param.billingportal.SessionCreateParams.builder()
+                            .setCustomer(stripeCustomerId)
+                            .setReturnUrl(frontendUrl) // redirect to frontend
+                            .build()
+            );
+            // Adding Customer Portal Url
+            return new PortalResponse(portalSession.getUrl());
+        } catch (StripeException e) {
+            throw new RuntimeException(e);
+        }
+
+
     }
 
     @Override
@@ -157,15 +185,19 @@ public class StripePaymentProcessor implements PaymentProcessor {
         // 5. Dispatch events to domain operations based on subscription lifecycle
         // Unhandled exceptions bubble up to trigger HTTP 500 for Stripe-level retries
         switch (eventType) {
-            case "checkout.session.completed" -> handleCheckoutSessionCompleted((Session) stripeObject, metadata); // one-time, on checkout completed
+            case "checkout.session.completed" ->
+                    handleCheckoutSessionCompleted((Session) stripeObject, metadata); // one-time, on checkout completed
 
-            case "customer.subscription.updated" -> handleCustomerSubscriptionUpdated((Subscription) stripeObject); // when user cancels, upgrades or any updates
+            case "customer.subscription.updated" ->
+                    handleCustomerSubscriptionUpdated((Subscription) stripeObject); // when user cancels, upgrades or any updates
 
-            case "customer.subscription.deleted" -> handleCustomerSubscriptionDeleted((Subscription) stripeObject);// when subscription ends, revoke the access
+            case "customer.subscription.deleted" ->
+                    handleCustomerSubscriptionDeleted((Subscription) stripeObject);// when subscription ends, revoke the access
 
             case "invoice.paid" -> handleInvoicePaid((Invoice) stripeObject); // when invoice is paid
 
-            case "invoice.payment_failed" -> handleInvoicePaymentFailed((Invoice) stripeObject); // when invoice is not paid, mark as PAST_DUE
+            case "invoice.payment_failed" ->
+                    handleInvoicePaymentFailed((Invoice) stripeObject); // when invoice is not paid, mark as PAST_DUE
 
             default -> log.debug("Ignoring unhandled event type: {}", eventType);
         }
@@ -174,17 +206,18 @@ public class StripePaymentProcessor implements PaymentProcessor {
     /**
      * Handles checkout.session.completed event.
      * Guaranteed non-null Session object by caller.
-     *
+     * <p>
      * NOTE ON TRANSACTIONALITY:
      * This method is intentionally NOT annotated with @Transactional.
      * 1. Self-Invocation Bypass: Private/internal method calls bypass Spring's AOP proxies,
-     *    making @Transactional inactive here anyway.
+     * making @Transactional inactive here anyway.
      * 2. Resource Protection: Keeping the webhook orchestrator non-transactional avoids holding
-     *    open DB connections during HTTP stream reading, signature verification, and parsing.
+     * open DB connections during HTTP stream reading, signature verification, and parsing.
      * 3. Atomicity & Rollback: Database mutations (including updating user.stripeCustomerId) are
-     *    delegated to SubscriptionService.activateSubscription(), which runs inside a single
-     *    @Transactional boundary. If an error occurs, the entire state rolls back atomically,
-     *    triggering an HTTP 500 response for Stripe to retry safely.
+     * delegated to SubscriptionService.activateSubscription(), which runs inside a single
+     *
+     * @Transactional boundary. If an error occurs, the entire state rolls back atomically,
+     * triggering an HTTP 500 response for Stripe to retry safely.
      */
     private void handleCheckoutSessionCompleted(Session session, Map<String, String> metadata) {
         String userIdStr = metadata.get("user_id");
@@ -217,6 +250,13 @@ public class StripePaymentProcessor implements PaymentProcessor {
             return;
         }
 
+        // set stripe customer id for customer record in db
+        User user = getUser(userId);
+        if (user.getStripeCustomerId() == null) {
+            user.setStripeCustomerId(customerId);
+            userRepository.save(user);
+        }
+
         // Delegate ALL atomic database updates (User & Subscription) to domain layer
         subscriptionService.activateSubscription(userId, planId, subscriptionId);
     }
@@ -232,12 +272,6 @@ public class StripePaymentProcessor implements PaymentProcessor {
             return; // Missing ID is a permanent bad payload -> 200 OK (no retry)
         }
 
-/*        // Guard against out-of-order execution (Race Condition)
-        if (!subscriptionService.subscriptionExists(subscriptionId)) {
-            log.warn("Subscription {} not found in DB. Race condition with checkout.session.completed; throwing exception to trigger Stripe retry.", subscriptionId);
-            // Throwing triggers 4XX error code -> Stripe will retry delivery
-            throw new IllegalStateException("Subscription " + subscriptionId + " not found yet. Retrying via webhook backoff.");
-        }*/
 
         SubscriptionStatus status = mapStripeStatusToEnum(subscription.getStatus());
 
@@ -247,10 +281,11 @@ public class StripePaymentProcessor implements PaymentProcessor {
         }
 
         SubscriptionItem item = subscription.getItems().getData().getFirst();
+
+        //check null in subscription service code
         Instant periodStart = toInstant(item.getCurrentPeriodStart());
         Instant periodEnd = toInstant(item.getCurrentPeriodEnd());
-
-        Long planId = resolvePlanId(item.getPrice()); //check null in service code
+        Long planId = resolvePlanId(item.getPrice());
 
         subscriptionService.updateSubscription(
                 subscriptionId,
@@ -276,11 +311,6 @@ public class StripePaymentProcessor implements PaymentProcessor {
             return;
         }
 
-/*        // todo: test during db flow
-        if (!subscriptionService.subscriptionExists(subscriptionId)) {
-            log.warn("Subscription {} not found in DB during deletion event. Ignoring.", subscriptionId);
-            return;
-        }*/
 
         subscriptionService.cancelSubscription(subscriptionId);
     }
@@ -296,12 +326,6 @@ public class StripePaymentProcessor implements PaymentProcessor {
             log.debug("Invoice {} is not associated with a subscription. Skipping.", invoice.getId());
             return;
         }
-
-/*        // 2. Race condition guard: throw 500 to trigger Stripe retry backoff if checkout session isn't committed yet
-        if (!subscriptionService.subscriptionExists(subscriptionId)) {
-            log.warn("Subscription {} not found in DB for invoice.paid. Retrying via webhook backoff.", subscriptionId);
-            throw new IllegalStateException("Subscription " + subscriptionId + " not initialized yet.");
-        }*/
 
         // 3. Extract the active service billing period from line items (recommended in Dahlia)
         InvoiceLineItemCollection lines = invoice.getLines();
@@ -350,6 +374,30 @@ public class StripePaymentProcessor implements PaymentProcessor {
         // 3. Delegate status update logic to domain layer
         subscriptionService.markSubscriptionPaymentFailed(subscriptionId);
     }
+
+    /** UTILITY METHODS */
+    private User getUser(Long userId) {
+        return userRepository.findById(userId).orElseThrow(() -> new ResourceNotFoundException("User", userId.toString()));
+    }
+
+    /**
+     * Guard method to verify if a user can initiate a new Stripe Checkout Session.
+     * Only blocks users who currently hold an ACTIVE or PAST_DUE subscription.
+     */
+    public void validateCanInitiateCheckout(User user) {
+        boolean hasActiveOrPastDueSubscription = subscriptionRepository
+                .existsByUserIdAndStatusIn(
+                        user.getId(),
+                        List.of(SubscriptionStatus.ACTIVE, SubscriptionStatus.PAST_DUE)
+                );
+
+        if (hasActiveOrPastDueSubscription) {
+            throw new BadRequestException(
+                    "You already have an active subscription. Please manage your plan or upgrade via the Customer Portal."
+            );
+        }
+    }
+
     private SubscriptionStatus mapStripeStatusToEnum(String status) {
         return switch (status) {
             case "active" -> SubscriptionStatus.ACTIVE;
@@ -397,7 +445,6 @@ public class StripePaymentProcessor implements PaymentProcessor {
 
         return subDetails.getSubscription();
     }
-
 }
 
 
