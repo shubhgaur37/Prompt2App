@@ -16,5 +16,5 @@ public interface SubscriptionRepository extends JpaRepository<Subscription, Long
 
     boolean existsByUserIdAndStatusIn(Long id, List<SubscriptionStatus> active);
 
-    Optional<Object> findFirstByUserIdAndStatusIn(Long userId, Set<SubscriptionStatus> active);
+    Optional<Subscription> findFirstByUserIdAndStatusIn(Long userId, Set<SubscriptionStatus> active);
 }

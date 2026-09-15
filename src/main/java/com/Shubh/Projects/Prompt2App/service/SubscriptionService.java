@@ -7,7 +7,7 @@ import java.time.Instant;
 import java.util.List;
 
 public interface SubscriptionService {
-    List<SubscriptionResponse> getAllSubscriptions();
+    SubscriptionResponse getActiveSubscription();
 
     void activateSubscription(Long userId, Long planId, String subscriptionId);
 
