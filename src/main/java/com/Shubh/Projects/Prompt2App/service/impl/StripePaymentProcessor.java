@@ -286,13 +286,20 @@ public class StripePaymentProcessor implements PaymentProcessor {
         Instant periodStart = toInstant(item.getCurrentPeriodStart());
         Instant periodEnd = toInstant(item.getCurrentPeriodEnd());
         Long planId = resolvePlanId(item.getPrice());
+        // Handles both admin and portal cancellation paths while guarding against NPEs:
+        // 1. Boolean.TRUE.equals prevents a NullPointerException if getCancelAtPeriodEnd() is null.
+        //    (A raw `subscription.getCancelAtPeriodEnd() || ...` crashes because `null || ...` fails to unbox).
+        // 2. Checking getCancelAt() != null catches Stripe Customer Portal cancellations, where Stripe
+        //    populates the cancel_at timestamp but leaves cancel_at_period_end set to false.
+        Boolean cancelAtPeriodEnd = Boolean.TRUE.equals(subscription.getCancelAtPeriodEnd())
+                || subscription.getCancelAt() != null;
 
         subscriptionService.updateSubscription(
                 subscriptionId,
                 status,
                 periodStart,
                 periodEnd,
-                subscription.getCancelAtPeriodEnd(),
+                cancelAtPeriodEnd,
                 planId
         );
 
