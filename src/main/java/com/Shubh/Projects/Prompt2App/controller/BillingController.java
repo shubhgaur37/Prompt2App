@@ -31,8 +31,8 @@ public class BillingController {
     }
 
     @GetMapping("/api/me/subscription")
-    public ResponseEntity<SubscriptionResponse> getMySubscription() {
-        return ResponseEntity.ok(subscriptionService.getCurrentSubscription());
+    public ResponseEntity<List<SubscriptionResponse>> getMySubscription() {
+        return ResponseEntity.ok(subscriptionService.getAllSubscriptions());
     }
 
     // Making payment gateways agnostic to payment provider

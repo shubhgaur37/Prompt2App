@@ -1,17 +1,15 @@
 package com.Shubh.Projects.Prompt2App.service;
 
-import com.Shubh.Projects.Prompt2App.dto.subscription.CheckoutRequest;
-import com.Shubh.Projects.Prompt2App.dto.subscription.CheckoutResponse;
-import com.Shubh.Projects.Prompt2App.dto.subscription.PortalResponse;
 import com.Shubh.Projects.Prompt2App.dto.subscription.SubscriptionResponse;
 import com.Shubh.Projects.Prompt2App.enums.SubscriptionStatus;
 
 import java.time.Instant;
+import java.util.List;
 
 public interface SubscriptionService {
-    SubscriptionResponse getCurrentSubscription();
+    List<SubscriptionResponse> getAllSubscriptions();
 
-    void activateSubscription(Long userId, Long planId, String subscriptionId, String customerId);
+    void activateSubscription(Long userId, Long planId, String subscriptionId);
 
     void updateSubscription(String subscriptionId, SubscriptionStatus status,
                             Instant periodStart, Instant periodEnd,

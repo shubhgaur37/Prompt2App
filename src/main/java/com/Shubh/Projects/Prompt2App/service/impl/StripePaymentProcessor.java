@@ -232,12 +232,12 @@ public class StripePaymentProcessor implements PaymentProcessor {
             return; // Missing ID is a permanent bad payload -> 200 OK (no retry)
         }
 
-        // Guard against out-of-order execution (Race Condition)
+/*        // Guard against out-of-order execution (Race Condition)
         if (!subscriptionService.subscriptionExists(subscriptionId)) {
             log.warn("Subscription {} not found in DB. Race condition with checkout.session.completed; throwing exception to trigger Stripe retry.", subscriptionId);
             // Throwing triggers 4XX error code -> Stripe will retry delivery
             throw new IllegalStateException("Subscription " + subscriptionId + " not found yet. Retrying via webhook backoff.");
-        }
+        }*/
 
         SubscriptionStatus status = mapStripeStatusToEnum(subscription.getStatus());
 
@@ -276,11 +276,11 @@ public class StripePaymentProcessor implements PaymentProcessor {
             return;
         }
 
-        // todo: test during db flow
+/*        // todo: test during db flow
         if (!subscriptionService.subscriptionExists(subscriptionId)) {
             log.warn("Subscription {} not found in DB during deletion event. Ignoring.", subscriptionId);
             return;
-        }
+        }*/
 
         subscriptionService.cancelSubscription(subscriptionId);
     }
@@ -297,15 +297,29 @@ public class StripePaymentProcessor implements PaymentProcessor {
             return;
         }
 
-        // 2. Race condition guard: throw 500 to trigger Stripe retry backoff if checkout session isn't committed yet
+/*        // 2. Race condition guard: throw 500 to trigger Stripe retry backoff if checkout session isn't committed yet
         if (!subscriptionService.subscriptionExists(subscriptionId)) {
             log.warn("Subscription {} not found in DB for invoice.paid. Retrying via webhook backoff.", subscriptionId);
             throw new IllegalStateException("Subscription " + subscriptionId + " not initialized yet.");
+        }*/
+
+        // 3. Extract the active service billing period from line items (recommended in Dahlia)
+        InvoiceLineItemCollection lines = invoice.getLines();
+        if (lines == null || lines.getData().isEmpty()) {
+            log.warn("No line items found for invoice {}", invoice.getId());
+            return;
         }
 
-        // 3. Extract the active service billing period from the root invoice object
-        Instant periodStart = toInstant(invoice.getPeriodStart());
-        Instant periodEnd = toInstant(invoice.getPeriodEnd());
+        InvoiceLineItem item = lines.getData().getFirst();
+        InvoiceLineItem.Period period = item.getPeriod();
+
+        if (period == null || period.getStart() == null || period.getEnd() == null) {
+            log.warn("Missing line item billing period for invoice {}", invoice.getId());
+            return;
+        }
+
+        Instant periodStart = Instant.ofEpochSecond(period.getStart());
+        Instant periodEnd = Instant.ofEpochSecond(period.getEnd());
 
         // 4. Atomically extend subscription service access in the domain layer
         subscriptionService.renewSubscriptionPeriod(
@@ -327,11 +341,11 @@ public class StripePaymentProcessor implements PaymentProcessor {
             return;
         }
 
-        // 2. Race condition guard: trigger HTTP 500 retry if checkout record hasn't landed in DB yet
+/*        // 2. Race condition guard: trigger HTTP 500 retry if checkout record hasn't landed in DB yet
         if (!subscriptionService.subscriptionExists(subscriptionId)) {
             log.warn("Subscription {} not found in DB for invoice.payment_failed. Retrying via webhook backoff.", subscriptionId);
             throw new IllegalStateException("Subscription " + subscriptionId + " not initialized yet.");
-        }
+        }*/
 
         // 3. Delegate status update logic to domain layer
         subscriptionService.markSubscriptionPaymentFailed(subscriptionId);
@@ -373,30 +387,16 @@ public class StripePaymentProcessor implements PaymentProcessor {
                 .orElse(null);
     }
 
-    /**
-     * Safely extracts subscription ID from line items or direct SDK properties.
-     */
     private String extractSubscriptionId(Invoice invoice) {
-        // 1. Primary source: Line items (guaranteed String subscription ID across all SDK versions)
-        if (invoice.getLines() != null
-                && invoice.getLines().getData() != null
-                && !invoice.getLines().getData().isEmpty()) {
+        // In Dahlia SDK version, use the parent object structure
+        var parent = invoice.getParent();
+        if (parent == null) return null;
 
-            InvoiceLineItem lineItem = invoice.getLines().getData().get(0);
-            if (lineItem.getSubscription() != null) {
-                return lineItem.getSubscription();
-            }
-        }
+        var subDetails = parent.getSubscriptionDetails();
+        if (subDetails == null) return null;
 
-        // 2. Fallback: Check parent details (for newer API versions)
-        if (invoice.getParent() != null && invoice.getParent().getSubscriptionDetails() != null) {
-            return invoice.getParent().getSubscriptionDetails().getSubscription();
-        }
-
-        return null;
+        return subDetails.getSubscription();
     }
-
-
 
 }
 
