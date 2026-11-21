@@ -4,7 +4,6 @@ import com.Shubh.Projects.Prompt2App.dto.subscription.SubscriptionResponse;
 import com.Shubh.Projects.Prompt2App.enums.SubscriptionStatus;
 
 import java.time.Instant;
-import java.util.List;
 
 public interface SubscriptionService {
     SubscriptionResponse getActiveSubscription();
@@ -22,4 +21,6 @@ public interface SubscriptionService {
     void cancelSubscription(String subscriptionId);
 
     boolean subscriptionExists(String subscriptionId);
+
+    boolean canCreateNewProject();
 }

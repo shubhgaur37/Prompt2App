@@ -3,11 +3,9 @@ package com.Shubh.Projects.Prompt2App.service.impl;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectSummaryResponse;
-import com.Shubh.Projects.Prompt2App.entity.Project;
-import com.Shubh.Projects.Prompt2App.entity.ProjectMember;
-import com.Shubh.Projects.Prompt2App.entity.ProjectMemberId;
-import com.Shubh.Projects.Prompt2App.entity.User;
+import com.Shubh.Projects.Prompt2App.entity.*;
 import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
+import com.Shubh.Projects.Prompt2App.errors.BadRequestException;
 import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.mapper.ProjectMapper;
 import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
@@ -15,6 +13,7 @@ import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.ProjectService;
+import com.Shubh.Projects.Prompt2App.service.SubscriptionService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -38,6 +37,7 @@ import java.util.List;
 @Transactional(readOnly = true)
 public class ProjectServiceImpl implements ProjectService {
 
+    SubscriptionService subscriptionService;
     ProjectRepository projectRepository;
     ProjectMemberRepository projectMemberRepository;
     UserRepository userRepository;
@@ -48,6 +48,10 @@ public class ProjectServiceImpl implements ProjectService {
     @Transactional
     public ProjectResponse createProject(ProjectRequest request) {
         Long userId = authUtil.getCurrentUserId();
+        if (!subscriptionService.canCreateNewProject())
+            throw new BadRequestException("Plan Project Limit Reached!! " +
+                    "Cannot create a new project with current plan. " +
+                    "Try deleting an existing project to create a new one");
 
 //        User owner = userRepository.findById(userId).orElseThrow(
 //                () -> new ResourceNotFoundException("User", userId.toString()));

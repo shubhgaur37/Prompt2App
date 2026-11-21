@@ -1,5 +1,6 @@
 package com.Shubh.Projects.Prompt2App.service.impl;
 
+import com.Shubh.Projects.Prompt2App.dto.subscription.PlanResponse;
 import com.Shubh.Projects.Prompt2App.dto.subscription.SubscriptionResponse;
 import com.Shubh.Projects.Prompt2App.entity.Plan;
 import com.Shubh.Projects.Prompt2App.entity.Subscription;
@@ -8,6 +9,7 @@ import com.Shubh.Projects.Prompt2App.enums.SubscriptionStatus;
 import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.mapper.SubscriptionMapper;
 import com.Shubh.Projects.Prompt2App.repository.PlanRepository;
+import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
 import com.Shubh.Projects.Prompt2App.repository.SubscriptionRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
@@ -32,11 +34,12 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     UserRepository userRepository;
     PlanRepository planRepository;
     SubscriptionMapper subscriptionMapper;
+    ProjectMemberRepository projectMemberRepository;
+    Integer FREE_TIER_PROJECTS_ALLOWED = 1;
 
     @Override
     public SubscriptionResponse getActiveSubscription() {
         Long userId = authUtil.getCurrentUserId();
-
 
         // Fetches strictly the operational subscription for UI rendering
         Subscription subscription = subscriptionRepository
@@ -243,6 +246,21 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         subscriptionRepository.save(subscription);
     }
 
+
+    @Override
+    public boolean canCreateNewProject() {
+        Long userId = authUtil.getCurrentUserId();
+        SubscriptionResponse subscriptionResponse = getActiveSubscription();
+        PlanResponse planResponse = subscriptionResponse.plan();
+        int projectsOwned = projectMemberRepository.countProjectsOwnedByUser(userId);
+        if (planResponse == null) {
+            // User does not have a subscription, so User is on Free Tier,
+            // And we allow atleast a single project on Free Tier
+            return projectsOwned < FREE_TIER_PROJECTS_ALLOWED;
+        }
+
+        return projectsOwned < planResponse.maxProjects();
+    }
 
 
       /** Utility methods */
