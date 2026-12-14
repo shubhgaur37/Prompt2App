@@ -1,10 +1,8 @@
 package com.Shubh.Projects.Prompt2App.entity;
 
 import jakarta.persistence.Embeddable;
-import lombok.AllArgsConstructor;
-import lombok.Getter;
-import lombok.NoArgsConstructor;
-import lombok.Setter;
+import lombok.*;
+import lombok.experimental.FieldDefaults;
 
 /*
  * The @Embeddable annotation defines a class whose fields are mapped
@@ -32,6 +30,7 @@ import lombok.Setter;
 @AllArgsConstructor
 @NoArgsConstructor
 @Embeddable
+@FieldDefaults(level = AccessLevel.PRIVATE)
 public class ProjectMemberId {
 
     Long projectId;
