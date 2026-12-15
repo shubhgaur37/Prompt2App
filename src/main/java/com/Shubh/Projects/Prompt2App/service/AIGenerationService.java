@@ -5,5 +5,5 @@ import reactor.core.publisher.Flux;
 
 public interface AIGenerationService {
 
-    Flux<String> streamResponse(@NotBlank String message, Long aLong);
+    Flux<String> streamResponse(@NotBlank String userPrompt, Long projectId);
 }
