@@ -12,7 +12,7 @@ import java.time.Instant;
 @Getter
 @Setter
 @NoArgsConstructor
-@RequiredArgsConstructor
+@AllArgsConstructor
 @Entity
 @Table(name = "project_files")
 public class ProjectFile {
@@ -21,7 +21,7 @@ public class ProjectFile {
     Long id;
 
     @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(nullable = false, name = "project_id", referencedColumnName = "project_id")
+    @JoinColumn(nullable = false, name = "project_id", referencedColumnName = "id")
     Project project;
 
     String path;

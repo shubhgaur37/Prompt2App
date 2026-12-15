@@ -10,5 +10,5 @@ public interface ProjectFileService {
 
     FileContentResponse getFileContent(Long projectId, String path, Long userId);
 
-    void saveProjectFile(Long projectId, String filePath, String content)
+    void saveProjectFile(Long projectId, String filePath, String content);
 }
