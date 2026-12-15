@@ -26,6 +26,13 @@ public class JWTAuthFilter extends OncePerRequestFilter {
     HandlerExceptionResolver handlerExceptionResolver;
 
     @Override
+    protected boolean shouldNotFilterAsyncDispatch() {
+        // Spring MVC can redispatch the same request on another thread when streaming ends.
+        // Recheck the JWT so authorization has a principal even if the thread's context is empty.
+        return false;
+    }
+
+    @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain) throws ServletException, IOException {
         log.info("Incoming Request Endpoint: {}", request.getRequestURI());
 
