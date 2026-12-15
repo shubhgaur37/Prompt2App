@@ -2,7 +2,7 @@ package com.Shubh.Projects.Prompt2App.controller;
 
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileContentResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileNodeResponse;
-import com.Shubh.Projects.Prompt2App.service.FileService;
+import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -19,7 +19,7 @@ import java.util.List;
 @RequestMapping("/api/projects/{projectId}/files")
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 public class FileController {
-    FileService fileService;
+    ProjectFileService fileService;
 
     @GetMapping
     public ResponseEntity<List<FileNodeResponse>> getFileTree(@PathVariable Long projectId) {
