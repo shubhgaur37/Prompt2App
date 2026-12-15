@@ -1,19 +1,24 @@
 package com.Shubh.Projects.Prompt2App.config.AI;
 
-import org.springframework.stereotype.Component;
-
 import java.util.regex.Pattern;
 
-@Component
+/**
+ * Callers access the prompt and compiled patterns directly through the class.
+ * All fields are static, so there is no instance to inject or manage with @Component.
+ */
 public final class AIPromptConfig {
 
+    // Blocks ordinary constructor calls from outside the class. If registered as a bean,
+    // Spring can still invoke this constructor via reflection when access is permitted.
     private AIPromptConfig() {}
 
+    // Share compiled patterns, but call find() and group() on the same Matcher per input.
     public static final Pattern MESSAGE_PATTERN = Pattern.compile(
             "<message>(.*?)</message>",
             Pattern.DOTALL
     );
 
+    // Group 1 captures the project-relative path. Group 2 preserves multiline source code.
     public static final Pattern FILE_PATTERN = Pattern.compile(
             "<file\\s+path=\"([^\"]+)\">\\R(.*?)\\R</file>",
             Pattern.DOTALL
