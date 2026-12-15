@@ -24,7 +24,7 @@ public class ChatSession {
     ChatSessionId chatSessionId;
 
     @CreationTimestamp
-    @Column(nullable = false,updatable = false)
+    @Column(nullable = false, updatable = false)
     Instant createdAt;
 
     // Adding a ChatMessage alone does not update this timestamp.

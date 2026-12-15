@@ -5,6 +5,7 @@ import com.Shubh.Projects.Prompt2App.dto.project.file.FileNodeResponse;
 import com.Shubh.Projects.Prompt2App.entity.Project;
 import com.Shubh.Projects.Prompt2App.entity.ProjectFile;
 import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
+import com.Shubh.Projects.Prompt2App.mapper.ProjectFileMapper;
 import com.Shubh.Projects.Prompt2App.repository.ProjectFileRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
@@ -29,11 +30,12 @@ import java.util.List;
 @Service
 @RequiredArgsConstructor
 @Slf4j
-@FieldDefaults(makeFinal = true,level = AccessLevel.PRIVATE)
+@FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 public class ProjectFileServiceImpl implements ProjectFileService {
     ProjectFileRepository projectFileRepository;
     ProjectRepository projectRepository;
     MinioClient minioClient;
+    ProjectFileMapper projectFileMapper;
 
     @NonFinal
     @Value("${minio.bucket}")
@@ -41,7 +43,10 @@ public class ProjectFileServiceImpl implements ProjectFileService {
 
     @Override
     public List<FileNodeResponse> getFileTree(Long projectId, Long userId) {
-        return List.of();
+        return projectFileRepository.findAllByProjectId(projectId)
+                .stream()
+                .map(projectFileMapper::toFileNodeResponse)
+                .toList();
     }
 
     @Override

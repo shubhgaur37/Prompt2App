@@ -382,7 +382,9 @@ public class StripePaymentProcessor implements PaymentProcessor {
         subscriptionService.markSubscriptionPaymentFailed(subscriptionId);
     }
 
-    /** UTILITY METHODS */
+    /**
+     * UTILITY METHODS
+     */
     private User getUser(Long userId) {
         return userRepository.findById(userId).orElseThrow(() -> new ResourceNotFoundException("User", userId.toString()));
     }

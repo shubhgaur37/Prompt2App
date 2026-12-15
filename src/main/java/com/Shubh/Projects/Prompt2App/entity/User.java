@@ -42,7 +42,7 @@ public class User implements UserDetails {
         return List.of();
     }
 
-    public boolean hasStripeCustomerID(){
+    public boolean hasStripeCustomerID() {
         return stripeCustomerId != null && !stripeCustomerId.isBlank();
     }
 }

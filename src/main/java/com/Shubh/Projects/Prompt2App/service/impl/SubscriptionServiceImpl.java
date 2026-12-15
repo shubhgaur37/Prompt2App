@@ -51,17 +51,17 @@ public class SubscriptionServiceImpl implements SubscriptionService {
                                 SubscriptionStatus.PAST_DUE
                         )
                 )
-        // Uses orElseGet to lazily instantiate a new Subscription entity only when needed,
-        // allowing MapStruct to safely map an empty entity into a non-null DTO (with null fields)
-        // for clean, predictable frontend state rendering.
-                 .orElseGet(Subscription::new);
+                // Uses orElseGet to lazily instantiate a new Subscription entity only when needed,
+                // allowing MapStruct to safely map an empty entity into a non-null DTO (with null fields)
+                // for clean, predictable frontend state rendering.
+                .orElseGet(Subscription::new);
 
         return subscriptionMapper.toSubscriptionResponse(subscription);
     }
 
     /**
      * Activates a new subscription in the INCOMPLETE state upon receiving a checkout completion event.
-     *
+     * <p>
      * EXCEPTION BUBBLING & TRANSACTIONAL ROLLBACK BEHAVIOR:
      * 1. Low-Level Conversion: Underlying JDBC driver network failures (SocketException) or SQL
      * errors are caught by Spring's persistence layer and translated into unchecked Spring
@@ -263,7 +263,9 @@ public class SubscriptionServiceImpl implements SubscriptionService {
     }
 
 
-      /** Utility methods */
+    /**
+     * Utility methods
+     */
 
     @Override
     public boolean subscriptionExists(String gatewaySubscriptionId) {

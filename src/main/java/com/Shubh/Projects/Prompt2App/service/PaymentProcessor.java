@@ -7,6 +7,8 @@ import jakarta.servlet.http.HttpServletRequest;
 
 public interface PaymentProcessor {
     CheckoutResponse createCheckoutSessionUrl(CheckoutRequest request);
+
     PortalResponse openCustomerPortal();
+
     void handlePaymentWebhookEvents(HttpServletRequest request);
 }

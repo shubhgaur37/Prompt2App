@@ -71,7 +71,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 .doOnComplete(() -> {
                     log.info("Stream Processing Completed ........");
                     Schedulers.boundedElastic().schedule(() ->
-                            parseAndSaveProjectFiles(projectId,llmResponseBuffer.toString()));
+                            parseAndSaveProjectFiles(projectId, llmResponseBuffer.toString()));
                 })
                 // Observe both model and mapping failures without swallowing the error.
                 // SLF4J uses the trailing Throwable for the stack trace, so only projectId needs {}.

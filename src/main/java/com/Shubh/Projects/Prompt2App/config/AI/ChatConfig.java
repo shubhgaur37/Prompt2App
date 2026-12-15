@@ -9,7 +9,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class ChatConfig {
     @Bean
-    ChatClient chatClient(ChatClient.Builder builder){
+    ChatClient chatClient(ChatClient.Builder builder) {
         return builder.
                 defaultAdvisors(new SimpleLoggerAdvisor())
                 .build();
