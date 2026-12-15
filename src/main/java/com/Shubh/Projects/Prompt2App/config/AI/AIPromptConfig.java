@@ -1,13 +1,13 @@
-package com.Shubh.Projects.Prompt2App.config;
+package com.Shubh.Projects.Prompt2App.config.AI;
 
 import org.springframework.stereotype.Component;
 
 import java.util.regex.Pattern;
 
 @Component
-public final class AIConfig {
+public final class AIPromptConfig {
 
-    private AIConfig() {}
+    private AIPromptConfig() {}
 
     public static final Pattern MESSAGE_PATTERN = Pattern.compile(
             "<message>(.*?)</message>",
