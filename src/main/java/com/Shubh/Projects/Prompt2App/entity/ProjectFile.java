@@ -3,8 +3,10 @@ package com.Shubh.Projects.Prompt2App.entity;
 import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
+import org.hibernate.annotations.CreationTimestamp;
 import org.springframework.data.annotation.CreatedBy;
 import org.springframework.data.annotation.LastModifiedBy;
+import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
 import java.time.Instant;
 
@@ -13,8 +15,10 @@ import java.time.Instant;
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
+@Builder
 @Entity
 @Table(name = "project_files")
+@EntityListeners(AuditingEntityListener.class)
 public class ProjectFile {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -30,7 +34,10 @@ public class ProjectFile {
 
     String minIoObjectKey;
 
+    @CreationTimestamp
+    @Column(updatable = false)
     Instant createdAt;
+
     Instant updatedAt;
 
     @CreatedBy
