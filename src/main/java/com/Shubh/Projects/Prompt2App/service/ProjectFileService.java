@@ -5,8 +5,10 @@ import com.Shubh.Projects.Prompt2App.dto.project.file.FileNodeResponse;
 
 import java.util.List;
 
-public interface FileService {
+public interface ProjectFileService {
     List<FileNodeResponse> getFileTree(Long projectId, Long userId);
 
     FileContentResponse getFileContent(Long projectId, String path, Long userId);
+
+    void saveProjectFile(Long projectId, String filePath, String content)
 }
