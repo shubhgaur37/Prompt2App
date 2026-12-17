@@ -71,14 +71,14 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 .doOnComplete(() -> {
                     log.info("Stream Processing Completed ........");
                     Schedulers.boundedElastic().schedule(() ->
-                            parseAndSaveProjectFiles(projectId, llmResponseBuffer.toString()));
+                            parseAndSaveProjectFiles(projectId, userId, llmResponseBuffer.toString()));
                 })
                 // Observe both model and mapping failures without swallowing the error.
                 // SLF4J uses the trailing Throwable for the stack trace, so only projectId needs {}.
                 .doOnError(error -> log.error("AI streaming failed for project {}", projectId, error));
     }
 
-    private void parseAndSaveProjectFiles(Long projectId, String content) {
+    private void parseAndSaveProjectFiles(Long projectId, Long userId, String content) {
 
         // Create a single Matcher to retain the current match and search position.
         // Calling matcher(content) repeatedly creates a new Matcher each time,
@@ -92,7 +92,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
             String filePath = matcher.group(1);    // Captured path attribute
             String fileContent = matcher.group(2); // Complete file contents
 
-            projectFileService.saveProjectFile(projectId, filePath, fileContent);
+            projectFileService.saveProjectFile(projectId, userId, filePath, fileContent);
         }
     }
 

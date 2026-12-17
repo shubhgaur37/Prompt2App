@@ -4,9 +4,6 @@ import jakarta.persistence.*;
 import lombok.*;
 import lombok.experimental.FieldDefaults;
 import org.hibernate.annotations.CreationTimestamp;
-import org.springframework.data.annotation.CreatedBy;
-import org.springframework.data.annotation.LastModifiedBy;
-import org.springframework.data.jpa.domain.support.AuditingEntityListener;
 
 import java.time.Instant;
 
@@ -18,7 +15,6 @@ import java.time.Instant;
 @Builder
 @Entity
 @Table(name = "project_files")
-@EntityListeners(AuditingEntityListener.class)
 public class ProjectFile {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -40,12 +36,10 @@ public class ProjectFile {
 
     Instant updatedAt;
 
-    @CreatedBy
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "created_by", updatable = false)
     User createdBy;
 
-    @LastModifiedBy
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "updated_by")
     User updatedBy;

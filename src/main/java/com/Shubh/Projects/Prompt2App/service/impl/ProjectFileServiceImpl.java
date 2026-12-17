@@ -8,6 +8,7 @@ import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.mapper.ProjectFileMapper;
 import com.Shubh.Projects.Prompt2App.repository.ProjectFileRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
+import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
@@ -34,6 +35,7 @@ import java.util.List;
 public class ProjectFileServiceImpl implements ProjectFileService {
     ProjectFileRepository projectFileRepository;
     ProjectRepository projectRepository;
+    UserRepository userRepository;
     MinioClient minioClient;
     ProjectFileMapper projectFileMapper;
 
@@ -55,8 +57,8 @@ public class ProjectFileServiceImpl implements ProjectFileService {
     }
 
     @Override
-    @Transactional
-    public void saveProjectFile(Long projectId, String path, String content) {
+    @Transactional // rollback db persistence if MinIO save failed.
+    public void saveProjectFile(Long projectId, Long userId, String path, String content) {
         // The chat entry point checks edit permission before generation starts.
         Project project = projectRepository.findById(projectId).orElseThrow(
                 () -> new ResourceNotFoundException("Project", projectId.toString())
@@ -70,6 +72,18 @@ public class ProjectFileServiceImpl implements ProjectFileService {
             // MinIO needs the UTF-8 byte count, which can differ from String.length().
             byte[] contentBytes = content.getBytes(StandardCharsets.UTF_8);
             InputStream inputStream = new ByteArrayInputStream(contentBytes);
+            // bucket needs creation before saving
+            var user = userRepository.getReferenceById(userId);
+            // Only new files get a creator. Edits preserve the original createdBy.
+            ProjectFile file = projectFileRepository.findByProjectIdAndPath(projectId, cleanPath)
+                    .orElseGet(() -> ProjectFile.builder()
+                            .project(project)
+                            .path(cleanPath)
+                            .minIoObjectKey(objectKey)
+                            .createdBy(user)
+                            .build());
+
+
             minioClient.putObject(
                     PutObjectArgs.builder()
                             .bucket(projectBucket)
@@ -79,17 +93,11 @@ public class ProjectFileServiceImpl implements ProjectFileService {
                             .contentType(determineContentType(path))
                             .build());
 
-            // Reuse the metadata row on edits so the original creation time is preserved.
-            ProjectFile file = projectFileRepository.findByProjectIdAndPath(projectId, cleanPath)
-                    .orElseGet(() -> ProjectFile.builder()
-                            .project(project)
-                            .path(cleanPath)
-                            .minIoObjectKey(objectKey)
-                            .build());
 
             // Overwriting the same MinIO key can leave every mapped field unchanged.
             // Set updatedAt explicitly so Hibernate detects the edit and issues an UPDATE.
             file.setUpdatedAt(Instant.now());
+            file.setUpdatedBy(user);
             projectFileRepository.save(file);
             log.info("Saved file: {}", objectKey);
         } catch (Exception e) {
@@ -99,10 +107,13 @@ public class ProjectFileServiceImpl implements ProjectFileService {
         }
     }
 
+    // The MIME type describes the stored bytes to clients via the HTTP Content-Type header.
+    // MinIO Console may still show "Preview unavailable" for TSX even after a successful upload.
     private String determineContentType(String path) {
-        // Use the JDK's filename mapping first, then fall back for unrecognized extensions.
         String type = URLConnection.guessContentTypeFromName(path);
         if (type != null) return type;
+
+        // Local mappings cover project extensions the JDK may not recognize, such as .tsx.
         if (path.endsWith(".jsx") || path.endsWith(".ts") || path.endsWith(".tsx")) return "text/javascript";
         if (path.endsWith(".json")) return "application/json";
         if (path.endsWith(".css")) return "text/css";
