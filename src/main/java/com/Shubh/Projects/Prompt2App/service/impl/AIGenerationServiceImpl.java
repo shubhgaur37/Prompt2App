@@ -1,6 +1,7 @@
 package com.Shubh.Projects.Prompt2App.service.impl;
 
 import com.Shubh.Projects.Prompt2App.llm.AIPromptConfig;
+import com.Shubh.Projects.Prompt2App.llm.FileTreeAdvisor;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.AIGenerationService;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
@@ -9,13 +10,11 @@ import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
-import org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.scheduler.Schedulers;
 
-import java.util.List;
 import java.util.Map;
 import java.util.regex.Matcher;
 
@@ -27,6 +26,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
     ProjectFileService projectFileService;
     ChatClient chatClient;
     AuthUtil authUtil;
+    FileTreeAdvisor fileTreeAdvisor;
 
     @Override
     @PreAuthorize("@security.canEditProject(#projectId)")
@@ -39,7 +39,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         // and the background worker reads the result only after completion.
         StringBuilder llmResponseBuffer = new StringBuilder();
 
-        // for toolcalls I believe, giving access to file content from DB
+        // for file tree advisor
         Map<String, Object> advisorParams = Map.of(
                 "userId", userId,
                 "projectId", projectId
@@ -48,9 +48,9 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         return chatClient.prompt()
                 .system(AIPromptConfig.SYSTEM_PROMPT)
                 .user(userPrompt)
-                .advisors(advisorSpec -> advisorSpec.
-                        params(advisorParams)
-                        .advisors(List.of(new SimpleLoggerAdvisor())))
+                .advisors(advisorSpec -> advisorSpec
+                        .params(advisorParams)
+                        .advisors(fileTreeAdvisor))
                 .stream()
                 .chatResponse()
                 // A chunk can carry usage or finish metadata without generated text.
