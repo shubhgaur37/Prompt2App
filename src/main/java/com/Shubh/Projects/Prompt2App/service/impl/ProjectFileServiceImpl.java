@@ -10,8 +10,10 @@ import com.Shubh.Projects.Prompt2App.repository.ProjectFileRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
+import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.errors.ErrorResponseException;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -48,8 +50,24 @@ public class ProjectFileServiceImpl implements ProjectFileService {
     }
 
     @Override
-    public FileContentResponse getFileContent(Long projectId, String path, Long userId) {
-        return null;
+    public FileContentResponse getFileContent(Long projectId, String path) {
+        // Resolve the stored key within this active project before reading from MinIO.
+        ProjectFile file = projectFileRepository
+                .findByProjectIdAndPathAndProjectDeletedAtIsNull(projectId, path)
+                .orElseThrow(() -> new ResourceNotFoundException("Project file", path));
+
+        try (InputStream stream = minioClient.getObject(GetObjectArgs.builder()
+                .bucket(PROJECTS)
+                .object(file.getMinIoObjectKey())
+                .build())) {
+            String content = new String(stream.readAllBytes(), StandardCharsets.UTF_8);
+            return new FileContentResponse(file.getPath(), content);
+        } catch (Exception e) {
+            if (e instanceof ErrorResponseException error && "NoSuchKey".equals(error.errorResponse().code())) {
+                throw new ResourceNotFoundException("Project file", path);
+            }
+            throw new IllegalStateException("Failed to read project file", e);
+        }
     }
 
     @Override

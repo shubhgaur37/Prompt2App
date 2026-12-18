@@ -8,7 +8,7 @@ import java.util.List;
 public interface ProjectFileService {
     List<FileNodeResponse> getFileTree(Long projectId);
 
-    FileContentResponse getFileContent(Long projectId, String path, Long userId);
+    FileContentResponse getFileContent(Long projectId, String path);
 
     // added userId, due to async nature of the call
     void saveProjectFile(Long projectId, Long userId, String filePath, String content);
