@@ -1,7 +1,8 @@
 package com.Shubh.Projects.Prompt2App.service.impl;
 
 import com.Shubh.Projects.Prompt2App.llm.AIPromptConfig;
-import com.Shubh.Projects.Prompt2App.llm.FileTreeAdvisor;
+import com.Shubh.Projects.Prompt2App.llm.advisors.FileTreeAdvisor;
+import com.Shubh.Projects.Prompt2App.llm.tools.CodeGenerationTools;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.AIGenerationService;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
@@ -44,6 +45,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 "userId", userId,
                 "projectId", projectId
         );
+        CodeGenerationTools codeGenerationTools =  new CodeGenerationTools(projectFileService,projectId);
 
         return chatClient.prompt()
                 .system(AIPromptConfig.SYSTEM_PROMPT)
