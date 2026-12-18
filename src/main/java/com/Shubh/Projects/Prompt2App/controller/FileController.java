@@ -2,7 +2,6 @@ package com.Shubh.Projects.Prompt2App.controller;
 
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileContentResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileNodeResponse;
-import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -30,9 +29,9 @@ public class FileController {
     }
 
     @GetMapping("/{*path}") // to get everything after files/ . eg. src/file1.py
+    @PreAuthorize("@security.canViewProject(#projectId)")
     public ResponseEntity<FileContentResponse> getFileContent(@PathVariable Long projectId, @PathVariable String path) {
-        Long userId = 1L;
-        return ResponseEntity.ok(fileService.getFileContent(projectId, path, userId));
+        return ResponseEntity.ok(fileService.getFileContent(projectId, path));
     }
 
 
