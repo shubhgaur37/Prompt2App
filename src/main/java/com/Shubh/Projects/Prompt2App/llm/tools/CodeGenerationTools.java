@@ -1,9 +1,12 @@
 package com.Shubh.Projects.Prompt2App.llm.tools;
 
+import com.Shubh.Projects.Prompt2App.dto.project.file.FileContentResponse;
+import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.tool.annotation.Tool;
 import org.springframework.ai.tool.annotation.ToolParam;
 
@@ -16,6 +19,7 @@ import java.util.List;
  * The constructor binds that ID to this instance while reusing the shared ProjectFileService.
  * Only file paths are exposed to the model, so it cannot choose another project ID.
  */
+@Slf4j
 @RequiredArgsConstructor
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 public class CodeGenerationTools {
@@ -42,12 +46,21 @@ public class CodeGenerationTools {
 
         List<String> result = new ArrayList<>();
 
-        // get file content for each file
-        for (String path: paths){
+        for (String path : paths) {
             String cleanPath = path.startsWith("/") ? path.substring(1) : path;
-            String content = projectFileService.getFileContent(projectId, path).content();
-
-            result.add(String.format("\n-----START OF FILE : %s\n%s-----END OF FILE",cleanPath,content));
+            try {
+                FileContentResponse file = projectFileService.getFileContent(projectId, cleanPath);
+                result.add("""
+                        -----START OF FILE: %s\n-----
+                        %s
+                        \n-----END OF FILE: %s-----
+                        """.formatted(file.path(), file.content(), file.path()));
+            } catch (ResourceNotFoundException e) {
+                // Without this per-file catch, one missing path would abort the batch
+                // before the model receives earlier results or the remaining files are read.
+                log.warn("File not found for project {}: {}", projectId, cleanPath);
+                result.add("File not found: " + cleanPath);
+            }
         }
 
         return result;
