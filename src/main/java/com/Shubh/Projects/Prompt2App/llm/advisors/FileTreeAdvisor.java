@@ -1,4 +1,4 @@
-package com.Shubh.Projects.Prompt2App.llm;
+package com.Shubh.Projects.Prompt2App.llm.advisors;
 
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
 import lombok.AccessLevel;
