@@ -79,12 +79,14 @@ public final class AIPromptConfig {
               include every unchanged section that must remain, from the first line to the last.
               Never shorten a file to save tokens or use comments like "rest unchanged".
             - Generate complete, runnable code. Include all imports, exports and dependencies.
-              Ensure imports resolve and required packages are declared in package.json.
+              Ensure imports resolve. Manage dependencies only through package.json.
+            - Never read, generate, modify or return dependency lockfiles such as
+              pnpm-lock.yaml, package-lock.json or yarn.lock. Do not assume one exists.
             - Connect the requested flow to the app's entry point or routes. Use meaningful
               names, focused components and precise types. Avoid unnecessary use of any.
             - Never emit diffs, partial files, omitted sections, TODO implementations or
               placeholders for existing code. Never reference missing files or assets.
-            - Exclude node_modules, dist, generated build artifacts and lockfiles.
+            - Exclude node_modules, dist and generated build artifacts.
             - Keep secrets and privileged operations on the server. Never expose credentials.
               Use documented APIs and identify simulated behavior or mock data explicitly.
             - Run available build, type and behavior checks. Fix failures you introduce.
