@@ -9,7 +9,7 @@ import java.util.Optional;
 public interface ProjectFileRepository extends JpaRepository<ProjectFile, Long> {
     Optional<ProjectFile> findByProjectIdAndPath(Long projectId, String path);
 
-    // Spring Data filters by project.id and leaves the project association lazy.
+    // Filtering on project.deletedAt joins Project but leaves the association lazy.
     // @EntityGraph(attributePaths = "project") would also load the project for the same files.
-    List<ProjectFile> findAllByProjectId(Long projectId);
+    List<ProjectFile> findAllByProjectIdAndProjectDeletedAtIsNull(Long projectId);
 }

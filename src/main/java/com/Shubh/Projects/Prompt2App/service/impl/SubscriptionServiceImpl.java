@@ -252,7 +252,7 @@ public class SubscriptionServiceImpl implements SubscriptionService {
         Long userId = authUtil.getCurrentUserId();
         SubscriptionResponse subscriptionResponse = getActiveSubscription();
         PlanResponse planResponse = subscriptionResponse.plan();
-        int projectsOwned = projectMemberRepository.countProjectsOwnedByUser(userId);
+        long projectsOwned = projectMemberRepository.countProjectsOwnedByUser(userId);
         if (planResponse == null) {
             // User does not have a subscription, so User is on Free Tier,
             // And we allow atleast a single project on Free Tier

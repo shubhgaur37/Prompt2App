@@ -15,9 +15,7 @@ import io.minio.PutObjectArgs;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
-import lombok.experimental.NonFinal;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -27,6 +25,8 @@ import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+
+import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.PROJECTS;
 
 @Service
 @RequiredArgsConstructor
@@ -39,13 +39,9 @@ public class ProjectFileServiceImpl implements ProjectFileService {
     MinioClient minioClient;
     ProjectFileMapper projectFileMapper;
 
-    @NonFinal
-    @Value("${minio.bucket}")
-    String projectBucket;
-
     @Override
     public List<FileNodeResponse> getFileTree(Long projectId) {
-        return projectFileRepository.findAllByProjectId(projectId)
+        return projectFileRepository.findAllByProjectIdAndProjectDeletedAtIsNull(projectId)
                 .stream()
                 .map(projectFileMapper::toFileNodeResponse)
                 .toList();
@@ -59,8 +55,8 @@ public class ProjectFileServiceImpl implements ProjectFileService {
     @Override
     @Transactional // rollback db persistence if MinIO save failed.
     public void saveProjectFile(Long projectId, Long userId, String path, String content) {
-        // The chat entry point checks edit permission before generation starts.
-        Project project = projectRepository.findById(projectId).orElseThrow(
+        // The project may have been deleted while the AI was streaming.
+        Project project = projectRepository.findByIdAndDeletedAtIsNull(projectId).orElseThrow(
                 () -> new ResourceNotFoundException("Project", projectId.toString())
         );
 
@@ -86,7 +82,7 @@ public class ProjectFileServiceImpl implements ProjectFileService {
 
             minioClient.putObject(
                     PutObjectArgs.builder()
-                            .bucket(projectBucket)
+                            .bucket(PROJECTS)
                             .object(objectKey)
                             // -1 lets the SDK choose the multipart upload part size.
                             .stream(inputStream, contentBytes.length, -1)

@@ -12,6 +12,9 @@ import java.util.Optional;
 @Repository
 public interface ProjectRepository extends JpaRepository<Project, Long> {
 
+    // Soft deletion leaves the row in place, so findById alone would still return it.
+    Optional<Project> findByIdAndDeletedAtIsNull(Long id);
+
     /**
      * Note:
      * This query is defined in ProjectRepository, but the JPQL subquery references

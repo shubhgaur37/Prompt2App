@@ -31,13 +31,23 @@ public interface ProjectMemberRepository extends JpaRepository<ProjectMember, Pr
             """)
     List<ProjectMember> findAllMembersByProjectId(@Param("projectId") Long projectId);
 
+    // Soft deletion preserves memberships. The implicit join on pm.project prevents
+    // those roles from granting access to a deleted project.
     @Query("""
             SELECT pm.role FROM ProjectMember pm
             WHERE pm.id.projectId = :projectId
             AND pm.id.userId = :userId
+            AND pm.project.deletedAt IS NULL
             """)
     Optional<ProjectRole> findRoleByProjectIdUserId(@Param("projectId") Long projectId, @Param("userId") Long userId);
 
-    @Query("SELECT COUNT(pm) FROM ProjectMember pm WHERE pm.id.userId =:userId AND pm.role = 'OWNER'")
-    int countProjectsOwnedByUser(@Param("userId") Long userId);
+    // Navigating pm.project.deletedAt implicitly joins Project. Deleted projects release quota.
+    @Query("""
+            SELECT COUNT(pm)
+            FROM ProjectMember pm
+            WHERE pm.id.userId = :userId
+            AND pm.role = 'OWNER'
+            AND pm.project.deletedAt IS NULL
+            """)
+    Long countProjectsOwnedByUser(@Param("userId") Long userId);
 }
