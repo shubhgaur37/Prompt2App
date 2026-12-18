@@ -3,6 +3,7 @@ package com.Shubh.Projects.Prompt2App.service.impl;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectSummaryResponse;
+import com.Shubh.Projects.Prompt2App.entity.ProjectFile;
 import com.Shubh.Projects.Prompt2App.entity.Project;
 import com.Shubh.Projects.Prompt2App.entity.ProjectMember;
 import com.Shubh.Projects.Prompt2App.entity.ProjectMemberId;
@@ -11,12 +12,17 @@ import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
 import com.Shubh.Projects.Prompt2App.errors.BadRequestException;
 import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.mapper.ProjectMapper;
+import com.Shubh.Projects.Prompt2App.repository.ProjectFileRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.ProjectService;
 import com.Shubh.Projects.Prompt2App.service.SubscriptionService;
+import io.minio.CopyObjectArgs;
+import io.minio.CopySource;
+import io.minio.ListObjectsArgs;
+import io.minio.MinioClient;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -26,6 +32,10 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
+
+import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.PROJECTS;
+import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.REACT_TEMPLATE;
+import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.TEMPLATES;
 
 @Service
 @RequiredArgsConstructor
@@ -43,8 +53,10 @@ public class ProjectServiceImpl implements ProjectService {
     SubscriptionService subscriptionService;
     ProjectRepository projectRepository;
     ProjectMemberRepository projectMemberRepository;
+    ProjectFileRepository projectFileRepository;
     UserRepository userRepository;
     ProjectMapper projectMapper;
+    MinioClient minioClient;
     AuthUtil authUtil;
 
     @Override
@@ -90,8 +102,61 @@ public class ProjectServiceImpl implements ProjectService {
 
         projectMemberRepository.save(ownerMembership);
 
-        // 3. Complete the original response mapping
+        copyProjectTemplate(savedProject, owner);
+
         return projectMapper.toProjectResponse(savedProject);
+    }
+
+    private void copyProjectTemplate(Project project, User owner) {
+        var objects = minioClient.listObjects(ListObjectsArgs.builder()
+                .bucket(TEMPLATES)
+                .prefix(REACT_TEMPLATE)
+                .recursive(true)
+                .build());
+
+        boolean copied = false;
+        for (var result : objects) {
+            String sourceKey;
+            try {
+                sourceKey = result.get().objectName();
+            } catch (Exception e) {
+                throw new IllegalStateException("Failed to read template " + REACT_TEMPLATE, e);
+            }
+
+            // Example: prompt2app-react-starter-v1/src/main.tsx -> src/main.tsx -> 101/src/main.tsx
+            String path = sourceKey.substring(REACT_TEMPLATE.length());
+            String destinationKey = project.getId() + "/" + path;
+
+            // Flush first so DB constraints are checked before copying this file.
+            // The insert stays in createProject's transaction and rolls back if copying fails.
+            // FileTreeAdvisor reads the project tree from PostgreSQL.
+            projectFileRepository.saveAndFlush(ProjectFile.builder()
+                    .project(project)
+                    .path(path)
+                    .fileName(path.substring(path.lastIndexOf('/') + 1))
+                    .minIoObjectKey(destinationKey)
+                    .createdBy(owner)
+                    .updatedBy(owner)
+                    .updatedAt(Instant.now())
+                    .build());
+
+            try {
+                minioClient.copyObject(CopyObjectArgs.builder()
+                        .source(CopySource.builder().bucket(TEMPLATES).object(sourceKey).build())
+                        .bucket(PROJECTS)
+                        .object(destinationKey)
+                        .build());
+            } catch (Exception e) {
+                // A database rollback cannot undo earlier MinIO copies.
+                throw new IllegalStateException("Failed to copy template for project " + project.getId(), e);
+            }
+
+            copied = true;
+        }
+
+        if (!copied) {
+            throw new IllegalStateException("Empty or missing project template: " + REACT_TEMPLATE);
+        }
     }
 
     @Override
