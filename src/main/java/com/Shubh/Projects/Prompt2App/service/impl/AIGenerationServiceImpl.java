@@ -50,6 +50,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         return chatClient.prompt()
                 .system(AIPromptConfig.SYSTEM_PROMPT)
                 .user(userPrompt)
+                .tools(codeGenerationTools)
                 .advisors(advisorSpec -> advisorSpec
                         .params(advisorParams)
                         .advisors(fileTreeAdvisor))
