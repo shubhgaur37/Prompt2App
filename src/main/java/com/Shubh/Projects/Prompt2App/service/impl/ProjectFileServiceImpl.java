@@ -44,7 +44,7 @@ public class ProjectFileServiceImpl implements ProjectFileService {
     String projectBucket;
 
     @Override
-    public List<FileNodeResponse> getFileTree(Long projectId, Long userId) {
+    public List<FileNodeResponse> getFileTree(Long projectId) {
         return projectFileRepository.findAllByProjectId(projectId)
                 .stream()
                 .map(projectFileMapper::toFileNodeResponse)

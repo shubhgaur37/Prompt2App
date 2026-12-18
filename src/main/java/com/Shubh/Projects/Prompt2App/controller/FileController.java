@@ -2,11 +2,13 @@ package com.Shubh.Projects.Prompt2App.controller;
 
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileContentResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileNodeResponse;
+import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -22,9 +24,9 @@ public class FileController {
     ProjectFileService fileService;
 
     @GetMapping
+    @PreAuthorize("@security.canViewProject(#projectId)")
     public ResponseEntity<List<FileNodeResponse>> getFileTree(@PathVariable Long projectId) {
-        Long userId = 1L; // Todo: Update with JWT token logic later
-        return ResponseEntity.ok(fileService.getFileTree(projectId, userId));
+        return ResponseEntity.ok(fileService.getFileTree(projectId));
     }
 
     @GetMapping("/{*path}") // to get everything after files/ . eg. src/file1.py
