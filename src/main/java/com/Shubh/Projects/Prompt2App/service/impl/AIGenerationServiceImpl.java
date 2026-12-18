@@ -1,6 +1,6 @@
 package com.Shubh.Projects.Prompt2App.service.impl;
 
-import com.Shubh.Projects.Prompt2App.config.AI.AIPromptConfig;
+import com.Shubh.Projects.Prompt2App.llm.AIPromptConfig;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.AIGenerationService;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;

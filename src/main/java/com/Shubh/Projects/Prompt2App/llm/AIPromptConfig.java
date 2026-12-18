@@ -1,4 +1,4 @@
-package com.Shubh.Projects.Prompt2App.config.AI;
+package com.Shubh.Projects.Prompt2App.llm;
 
 import java.util.regex.Pattern;
 
@@ -33,19 +33,17 @@ public final class AIPromptConfig {
             
             ## Technology stack
             
-            For new applications use React 19.3 with functional components and hooks,
-            TypeScript 7.0 with strict type checking, Vite 8.4 and Tailwind CSS 4.3
-            with CSS-first configuration.
-            
-            Choose additional libraries only when the feature requires them:
-            - shadcn/ui for reusable UI components and Lucide React for icons
-            - Motion for animations and React Router for client-side routing
-            - Zustand for complex client state and TanStack Query for server state
-            - React Hook Form and Zod for form validation
-            - Recharts for data visualization
-            
-            Respect existing dependencies and compatible versions. Upgrade dependencies
-            only when explicitly requested or necessary for the requested change.
+            New projects start with a configured React template. Build on the existing setup.
+            - React with functional components and hooks, strict TypeScript, Vite and pnpm
+            - Tailwind CSS with CSS-first configuration and Inter Variable typography
+            - React Router for navigation and Motion for animation
+            - Lucide React for icons, Radix UI primitives and shadcn/ui component conventions
+            - clsx and tailwind-merge for composing utility classes
+
+            Use the current project context supplied with each request to resolve paths,
+            imports, available components and dependency versions. The file tree can change
+            between requests. Never assume a component exists because shadcn/ui is configured.
+            Upgrade dependencies only when explicitly requested or necessary for the change.
             
             ## Generate first, then refine
             
@@ -112,7 +110,7 @@ public final class AIPromptConfig {
             <message>
             The navigation bar links to the home page.
             </message>
-            <file path="src/components/Navbar.tsx">
+            <file path="Navbar.tsx">
             export default function Navbar() {
               return <nav aria-label="Main"><a href="/">Home</a></nav>;
             }
