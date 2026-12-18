@@ -124,7 +124,7 @@ public class ProjectServiceImpl implements ProjectService {
             }
 
             // Example: prompt2app-react-starter-v1/src/main.tsx -> src/main.tsx -> 101/src/main.tsx
-            String path = sourceKey.substring(REACT_TEMPLATE.length());
+            String path = sourceKey.replaceFirst(REACT_TEMPLATE+"/","");
             String destinationKey = project.getId() + "/" + path;
 
             // Flush first so DB constraints are checked before copying this file.
