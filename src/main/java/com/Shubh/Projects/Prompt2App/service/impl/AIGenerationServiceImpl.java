@@ -6,11 +6,13 @@ import com.Shubh.Projects.Prompt2App.llm.tools.CodeGenerationTools;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.AIGenerationService;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
+import com.openai.errors.OpenAIServiceException;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.core.NestedExceptionUtils;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
@@ -76,9 +78,14 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                     Schedulers.boundedElastic().schedule(() ->
                             parseAndSaveProjectFiles(projectId, userId, llmResponseBuffer.toString()));
                 })
-                // Observe both model and mapping failures without swallowing the error.
-                // SLF4J uses the trailing Throwable for the stack trace, so only projectId needs {}.
-                .doOnError(error -> log.error("AI streaming failed for project {}", projectId, error));
+                // Streaming can wrap the SDK error in a CompletionException.
+                .doOnError(error -> {
+                    if (NestedExceptionUtils.getMostSpecificCause(error) instanceof OpenAIServiceException ex) {
+                        log.error("AI streaming failed for project {}: {}", projectId, ex.body(), error);
+                    } else {
+                        log.error("AI streaming failed for project {}", projectId, error);
+                    }
+                });
     }
 
     private void parseAndSaveProjectFiles(Long projectId, Long userId, String content) {
