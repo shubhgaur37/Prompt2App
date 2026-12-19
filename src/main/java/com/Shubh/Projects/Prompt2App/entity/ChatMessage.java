@@ -7,6 +7,7 @@ import lombok.experimental.FieldDefaults;
 import org.hibernate.annotations.CreationTimestamp;
 
 import java.time.Instant;
+import java.util.List;
 
 @FieldDefaults(level = AccessLevel.PRIVATE)
 @Getter
@@ -21,7 +22,8 @@ public class ChatMessage {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     Long id;
 
-    // Many messages share one session, identified by the (project_id, user_id) pair.
+    // Both columns form one foreign key. name refers to a column in chat_messages
+    // and referencedColumnName refers to its matching column in chat_sessions.
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumns(
             {
@@ -31,14 +33,22 @@ public class ChatMessage {
     )
     ChatSession chatSession;
 
+    // mappedBy names the Java field ChatEvent.chatMessage that writes chat_message_id.
+    // Cascading saves child events, but each event still needs its parent set.
+    @OneToMany(fetch = FetchType.LAZY, cascade = CascadeType.ALL, mappedBy = "chatMessage")
+    // Like JPQL, @OrderBy uses the Java field sequenceOrder, not the SQL column sequence_order.
+    // It sorts events on load. The application assigns their sequence numbers.
+    @OrderBy("sequenceOrder ASC")
+    List<ChatEvent> chatEvents; // Assistant replies are represented by ordered events.
+
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)
-    MessageRole role; // USER, ASSISTANT
+    MessageRole role;
 
+    // columnDefinition supplies the SQL type for schema generation. PostgreSQL text
+    // allows user prompts longer than the default varchar(255).
     @Column(columnDefinition = "text", nullable = false)
-    String content;
-
-//    String toolCalls; // JSON array of Tools Called
+    String content; // User prompt. The NOT NULL constraint also applies to assistant rows.
 
     Integer tokensUsed = 0;
 
