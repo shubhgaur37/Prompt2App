@@ -1,6 +1,6 @@
 # Prompt2App commit ledger
 
-[Return to the learning guide](README.md) · 113 commits through `4f34b79` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
+[Return to the learning guide](README.md) · 116 commits through `e25bae9` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
 
 To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b79 -- src/main/java`.
 
@@ -161,3 +161,11 @@ To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b7
 | 111 | `2928a6f` | 2026-12-19 | exception handling for llm stream |
 | 112 | `5427260` | 2026-12-19 | reformat |
 | 113 | `4f34b79` | 2026-12-19 | fixed toolcalling loop bug |
+
+## Phase 10 · [Prompt engineering and chat events](README.md#phase-10)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 114 | `d76c43e` | 2026-12-19 | docs: document Prompt2App development journey, architectural decisions and debugging lessons |
+| 115 | `95ea829` | 2026-12-19 | Prompt update for capturing chat_events |
+| 116 | `e25bae9` | 2026-12-19 | Adding ChatEvent Entities and updating mappings |
