@@ -26,7 +26,9 @@ public class CodeGenerationTools {
     ProjectFileService projectFileService;
     Long projectId;
 
-    /** Circuit Breaking Yet to implement to prevent hallucination of LLM*/
+    /**
+     * Circuit Breaking Yet to implement to prevent hallucination of LLM
+     */
     // TODO: Limit tool calls and file reads per generation to prevent
     // excessive token usage and repeated calls caused by LLM hallucinations.
 

@@ -47,7 +47,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 "userId", userId,
                 "projectId", projectId
         );
-        CodeGenerationTools codeGenerationTools =  new CodeGenerationTools(projectFileService,projectId);
+        CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
 
         return chatClient.prompt()
                 .system(AIPromptConfig.SYSTEM_PROMPT)

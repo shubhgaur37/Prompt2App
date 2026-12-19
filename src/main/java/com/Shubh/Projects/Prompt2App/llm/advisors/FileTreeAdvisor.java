@@ -38,13 +38,13 @@ public class FileTreeAdvisor implements StreamAdvisor {
             throw new IllegalArgumentException("Missing or invalid projectId in advisor context");
         }
 
-        ChatClientRequest augmentedChatClientRequest = augmentRequestWithFileTree(chatClientRequest,projectId);
+        ChatClientRequest augmentedChatClientRequest = augmentRequestWithFileTree(chatClientRequest, projectId);
 
         return streamAdvisorChain.nextStream(augmentedChatClientRequest);
     }
 
 
-    private ChatClientRequest augmentRequestWithFileTree(ChatClientRequest chatClientRequest, Long projectId){
+    private ChatClientRequest augmentRequestWithFileTree(ChatClientRequest chatClientRequest, Long projectId) {
         // get all messages
         List<Message> incomingMessages = chatClientRequest.prompt().getInstructions();
 
@@ -54,7 +54,7 @@ public class FileTreeAdvisor implements StreamAdvisor {
                 .findFirst().orElse(null);
 
 
-        if (systemMessage != null){
+        if (systemMessage != null) {
             // to encourage prompt caching, fixed system message
             messageList.add(systemMessage);
         }
@@ -71,7 +71,7 @@ public class FileTreeAdvisor implements StreamAdvisor {
         messageList.add(new SystemMessage(fileTreeContext));
         messageList.addAll(userMessages);
 
-        Prompt finalPrompt = new Prompt(messageList,chatClientRequest.prompt().getOptions());
+        Prompt finalPrompt = new Prompt(messageList, chatClientRequest.prompt().getOptions());
 
         // mutate() preserves llmContext for downstream advisors, so only the prompt needs replacing.
         return chatClientRequest.mutate().prompt(finalPrompt).build();

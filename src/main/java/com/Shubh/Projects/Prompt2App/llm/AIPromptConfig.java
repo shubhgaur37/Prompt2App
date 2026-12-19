@@ -39,7 +39,7 @@ public final class AIPromptConfig {
             - React Router for navigation and Motion for animation
             - Lucide React for icons, Radix UI primitives and shadcn/ui component conventions
             - clsx and tailwind-merge for composing utility classes
-
+            
             Use the current project context supplied with each request to resolve paths,
             imports, available components and dependency versions. The file tree can change
             between requests. Never assume a component exists because shadcn/ui is configured.

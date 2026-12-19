@@ -3,11 +3,7 @@ package com.Shubh.Projects.Prompt2App.service.impl;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectSummaryResponse;
-import com.Shubh.Projects.Prompt2App.entity.ProjectFile;
-import com.Shubh.Projects.Prompt2App.entity.Project;
-import com.Shubh.Projects.Prompt2App.entity.ProjectMember;
-import com.Shubh.Projects.Prompt2App.entity.ProjectMemberId;
-import com.Shubh.Projects.Prompt2App.entity.User;
+import com.Shubh.Projects.Prompt2App.entity.*;
 import com.Shubh.Projects.Prompt2App.enums.ProjectRole;
 import com.Shubh.Projects.Prompt2App.errors.BadRequestException;
 import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
@@ -33,9 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 
-import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.PROJECTS;
-import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.REACT_TEMPLATE;
-import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.TEMPLATES;
+import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.*;
 
 @Service
 @RequiredArgsConstructor
@@ -124,7 +118,7 @@ public class ProjectServiceImpl implements ProjectService {
             }
 
             // Example: prompt2app-react-starter-v1/src/main.tsx -> src/main.tsx -> 101/src/main.tsx
-            String path = sourceKey.replaceFirst(REACT_TEMPLATE+"/","");
+            String path = sourceKey.replaceFirst(REACT_TEMPLATE + "/", "");
             String destinationKey = project.getId() + "/" + path;
 
             // Flush first so DB constraints are checked before copying this file.
