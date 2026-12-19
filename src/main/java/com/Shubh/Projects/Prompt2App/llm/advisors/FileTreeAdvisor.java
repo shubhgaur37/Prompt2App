@@ -7,6 +7,7 @@ import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClientRequest;
 import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.ToolCallingAdvisor;
 import org.springframework.ai.chat.client.advisor.api.StreamAdvisor;
 import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
 import org.springframework.ai.chat.messages.Message;
@@ -45,31 +46,18 @@ public class FileTreeAdvisor implements StreamAdvisor {
 
 
     private ChatClientRequest augmentRequestWithFileTree(ChatClientRequest chatClientRequest, Long projectId) {
-        // get all messages
-        List<Message> incomingMessages = chatClientRequest.prompt().getInstructions();
-
-        List<Message> messageList = new ArrayList<>();
-        Message systemMessage = incomingMessages.stream()
-                .filter(message -> message.getMessageType().equals(MessageType.SYSTEM))
-                .findFirst().orElse(null);
-
-
-        if (systemMessage != null) {
-            // to encourage prompt caching, fixed system message
-            messageList.add(systemMessage);
-        }
-
-        // does this give all user messages. past history as well?
-        List<Message> userMessages = incomingMessages.stream()
-                .filter(message -> message.getMessageType().equals(MessageType.USER)).toList();
-
-        // find Project's file tree structure from DB
+        // Previously this advisor ran inside the tool loop and kept only SYSTEM and USER messages.
+        // Dropping the ASSISTANT tool request and its TOOL result made the model request the same files again.
+        List<Message> messageList = new ArrayList<>(chatClientRequest.prompt().getInstructions());
         String fileTreeContext = "-------------File Tree Context-------------\n" +
-                projectFileService.getFileTree(projectId).toString();
+                projectFileService.getFileTree(projectId);
 
-        // add file tree context
-        messageList.add(new SystemMessage(fileTreeContext));
-        messageList.addAll(userMessages);
+        SystemMessage fileTreeMessage = new SystemMessage(fileTreeContext);
+        if (!messageList.isEmpty() && messageList.getFirst().getMessageType() == MessageType.SYSTEM) {
+            messageList.add(1, fileTreeMessage); // Immediately after the system prompt.
+        } else {
+            messageList.addFirst(fileTreeMessage);
+        }
 
         Prompt finalPrompt = new Prompt(messageList, chatClientRequest.prompt().getOptions());
 
@@ -84,6 +72,7 @@ public class FileTreeAdvisor implements StreamAdvisor {
 
     @Override
     public int getOrder() {
-        return 0;
+        // Run once before the tool loop. Downstream advisors run again after each tool call.
+        return ToolCallingAdvisor.DEFAULT_ORDER - 1;
     }
 }
