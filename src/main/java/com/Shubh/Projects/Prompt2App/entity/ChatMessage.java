@@ -16,6 +16,7 @@ import java.util.List;
 @Table(name = "chat_messages")
 @NoArgsConstructor
 @AllArgsConstructor
+@Builder
 public class ChatMessage {
 
     @Id
@@ -50,6 +51,7 @@ public class ChatMessage {
     @Column(columnDefinition = "text", nullable = false)
     String content; // User prompt. The NOT NULL constraint also applies to assistant rows.
 
+    @Builder.Default
     Integer tokensUsed = 0;
 
     @CreationTimestamp
