@@ -49,8 +49,8 @@ public class FileTreeAdvisor implements StreamAdvisor {
         // Previously this advisor ran inside the tool loop and kept only SYSTEM and USER messages.
         // Dropping the ASSISTANT tool request and its TOOL result made the model request the same files again.
         List<Message> messageList = new ArrayList<>(chatClientRequest.prompt().getInstructions());
-        String fileTreeContext = "-------------File Tree Context-------------\n" +
-                projectFileService.getFileTree(projectId);
+        var fileTree = projectFileService.getFileTree(projectId);
+        String fileTreeContext = "-------------File Tree Context-------------\n" + fileTree;
 
         // Index 2 works today because we start with two system messages.
         // Skip all leading system messages so the file tree stays after the reusable
@@ -60,6 +60,8 @@ public class FileTreeAdvisor implements StreamAdvisor {
             index++;
         }
         messageList.add(index, new UserMessage(fileTreeContext));
+        log.debug("AI file tree added | projectId={} files={} messages={}",
+                projectId, fileTree.size(), messageList.size());
 
         Prompt finalPrompt = new Prompt(messageList, chatClientRequest.prompt().getOptions());
 

@@ -25,9 +25,7 @@ import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Flux;
-import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
@@ -61,7 +59,6 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         // and the background worker reads the result only after completion.
         StringBuilder llmResponseBuffer = new StringBuilder();
 
-        // for file tree advisor
         Map<String, Object> advisorParams = Map.of(
                 "userId", userId,
                 "projectId", projectId
@@ -78,6 +75,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         // Each invocation gets its own AtomicLong. The lambda changes its value
         // without reassigning the firstTextNanos reference.
         AtomicLong firstTextNanos = new AtomicLong(-1L);
+        log.info("AI generation started | projectId={} promptChars={}", projectId, userPrompt.length());
 
         return chatClient.prompt()
                 // Spring AI sends the first system message as top-level instructions,
@@ -109,30 +107,56 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                     // -1 means no text yet. Even part of the opening <message> tag stops the timer.
                     if (!content.isEmpty() && firstTextNanos.get() == -1L) {
                         firstTextNanos.compareAndSet(-1L, System.nanoTime() - startNanos);
+                        log.info("First AI text received | ttftMs={}",
+                                Duration.ofNanos(firstTextNanos.get()).toMillis());
                     }
                     llmResponseBuffer.append(content);
                 })
+                // Cancellation travels upstream. It can come from a disconnected SSE client
+                // or another subscriber decision. It doesn't tell us the cause.
+                .doOnCancel(() -> log.info("AI stream cancelled | projectId={} elapsedMs={}",
+                        projectId, elapsedMillis(startNanos)))
                 .doOnComplete(() -> {
-                    log.info("Stream Processing Completed ........");
+                    log.info("AI stream completed | projectId={} elapsedMs={} responseChars={}",
+                            projectId, elapsedMillis(startNanos), llmResponseBuffer.length());
                     Duration timeToFirstText = Duration.ofNanos(Math.max(0L, firstTextNanos.get()));
 
-                    Schedulers.boundedElastic().schedule(() ->
-                            finalizeChat(chatSession, llmResponseBuffer.toString(), userPrompt, timeToFirstText));
+                    // Only normal completion schedules persistence. Once scheduled, this task
+                    // runs independently of the Flux. Its failures cannot reach doOnError below.
+                    Schedulers.boundedElastic().schedule(() -> {
+                        try {
+                            finalizeChat(chatSession, llmResponseBuffer.toString(), userPrompt, timeToFirstText);
+                            log.info("AI generation saved | projectId={} totalMs={}",
+                                    projectId, elapsedMillis(startNanos));
+                        } catch (Exception ex) {
+                            log.error("AI chat finalization failed | projectId={} elapsedMs={}",
+                                    projectId, elapsedMillis(startNanos), ex);
+                        }
+                    });
                 })
-                // Streaming can wrap the SDK error in a CompletionException.
+                // Provider response bodies can contain parts of the user's request.
                 .doOnError(error -> {
-                    if (NestedExceptionUtils.getMostSpecificCause(error) instanceof OpenAIServiceException ex) {
-                        log.error("AI streaming failed for project {}: {}", projectId, ex.body(), error);
-                    } else {
-                        log.error("AI streaming failed for project {}", projectId, error);
-                    }
+                    Throwable cause = NestedExceptionUtils.getMostSpecificCause(error);
+                    log.error("AI stream failed | projectId={} elapsedMs={} error={} cause={} status={}",
+                            projectId, elapsedMillis(startNanos), error.getClass().getSimpleName(),
+                            cause.getClass().getSimpleName(), cause instanceof OpenAIServiceException ex ? ex.statusCode() : null);
                 });
     }
 
-    private void finalizeChat(ChatSession chatSession, String completeLLMResponse, String userPrompt, Duration timeToFirstText) {
+    private long elapsedMillis(long startNanos) {
+        return Duration.ofNanos(System.nanoTime() - startNanos).toMillis();
+    }
+
+    private void finalizeChat(ChatSession chatSession, String completeLLMResponse, String userPrompt,
+                              Duration timeToFirstText) {
 
         ChatSessionId chatSessionId = chatSession.getChatSessionId();
         List<ChatEvent> chatEventList = llmResponseParser.parseChatEvents(completeLLMResponse);
+        if (chatEventList.isEmpty()) {
+            log.warn("No recognized AI response tags | responseChars={}",
+                    completeLLMResponse.length());
+        }
+        log.debug("AI response parsed | parsedEvents={}", chatEventList.size());
 
         // create a user message, events only saved for assistant message
         ChatMessage userMessage = ChatMessage.builder()
@@ -159,10 +183,12 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                     .build());
         }
 
+        int filesSaved = 0;
         for (ChatEvent chatEvent : chatEventList) {
             if (chatEvent.getType() == ChatEventType.FILE_EDIT) {
                 projectFileService.saveProjectFile(chatSessionId.getProjectId(), chatSessionId.getUserId(),
                         chatEvent.getFilePath(), chatEvent.getContent());
+                filesSaved++;
             }
             // Cascading persists the events, but each event owns its message foreign key.
             chatEvent.setChatMessage(assistantMessage);
@@ -171,6 +197,8 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         // Save both messages in one transaction. Saving the cascaded events again
         // previously caused Hibernate to SELECT each detached event for a merge.
         chatMessageRepository.saveAll(List.of(userMessage, assistantMessage));
+        log.debug("AI chat persisted | messages=2 events={} filesSaved={}",
+                chatEventList.size(), filesSaved);
     }
 
     private ChatSession createChatSessionIfNotExists(Long projectId, Long userId) {

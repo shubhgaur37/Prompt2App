@@ -46,7 +46,9 @@ public class CodeGenerationTools {
                     """)
             List<String> paths) {
 
+        log.info("Read_Files invoked | projectId={} requested={}", projectId, paths.size());
         List<String> result = new ArrayList<>();
+        int missing = 0;
 
         for (String path : paths) {
             String cleanPath = path.startsWith("/") ? path.substring(1) : path;
@@ -60,11 +62,15 @@ public class CodeGenerationTools {
             } catch (ResourceNotFoundException e) {
                 // Without this per-file catch, one missing path would abort the batch
                 // before the model receives earlier results or the remaining files are read.
-                log.warn("File not found for project {}: {}", projectId, cleanPath);
+                missing++;
+                log.warn("Read_Files missing file | projectId={} path={}", projectId,
+                        cleanPath.replace('\n', '_').replace('\r', '_'));
                 result.add("File not found: " + cleanPath);
             }
         }
 
+        log.debug("Read_Files completed | read={} missing={}",
+                result.size() - missing, missing);
         return result;
     }
 }
