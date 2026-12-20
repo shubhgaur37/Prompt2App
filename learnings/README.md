@@ -2,7 +2,7 @@
 
 How a Spring Boot project API grew into a service that creates React projects, reads their source files and streams edits back to the user.
 
-**Snapshot** · 126 commits on `main` through `aa4e175` · 13 March – 20 December 2026, by Git author date.
+**Snapshot** · 128 commits on `main` through `786d536` · 13 March – 20 December 2026, by Git author date.
 The [commit ledger](history.md) lists every commit in order. The chapters below explain the decisions behind them. Follow [one model request](#phase-11), then [diagnose timeouts and verify database writes](#phase-12). Phase 12 identifies settings that are still local.
 
 ## Reading map
@@ -21,6 +21,8 @@ The [commit ledger](history.md) lists every commit in order. The chapters below 
 | [10 · Prompt engineering](#phase-10) | Choose the workflow by user intent and connect progress to chat events | 114–116 |
 | [11 · Advisor order, caching and chat persistence](#phase-11) | Trace one file read through two model calls and save ordered events | 117–123 |
 | [12 · Streaming and database diagnostics](#phase-12) | Trace two timeouts, interpret cache metrics and verify JDBC batching | 124–126 |
+| [13 · Personal chat history](#phase-13) | Authorize project access, isolate each session and load ordered events | 127–128 |
+| [14 · How long did we wait for a reply?](#phase-14) | Measure the first text chunk and show the timing first in chat history | Local changes |
 
 For debugging, jump to [the HTTP 200 incident](#why-postman-showed-http-200-while-spring-security-logged-access-denied), [the repeated read](#why-the-same-file-was-read-again) or [the end-to-end exercise](#end-to-end-exercise).
 
@@ -807,6 +809,145 @@ WHERE schemaname = current_schema() AND sequencename = 'chat_event_seq';
 
 The local initialization block is commented out. The referenced `db/chat-event-sequence.sql` is absent from this snapshot. For a database that still uses IDENTITY, supply and test a migration before enabling sequence-backed writes. The isolated migration exercise did not modify the application database.
 
+## Phase 13
+
+### 20 December · Read a personal chat in the right order
+
+Commit `786d536` added `GET /api/projects/{projectId}/chat`. This is a synchronous read of saved turns. A request made immediately after SSE completion can arrive before the [background worker](#from-streamed-text-to-ordered-chat-events) commits the latest turn.
+
+### Who can read which messages?
+
+Suppose users 7 and 8 can both view project 101. Both pass the project permission check. Only messages for session `(101, 7)` belong in user 7's response. Filtering by project ID alone would expose user 8's prompts.
+
+```mermaid
+sequenceDiagram
+    participant C as ChatController
+    participant P as Spring service proxy
+    participant S as ChatServiceImpl
+    participant R as ChatMessageRepository
+    participant M as ChatMapper
+    C->>P: getProjectChatHistory(101)
+    P->>P: Check canViewProject(101)
+    alt Project access denied
+        P-->>C: Deny before entering the service method
+    else Access granted
+        P->>S: Invoke the read-only service method
+        S->>S: Resolve authenticated user 7 and session reference (101, 7)
+        S->>R: findByChatSession(reference)
+        R-->>S: Messages with ordered events
+        S->>M: Map entities to response objects
+        M-->>S: Response list
+        S-->>C: Return through the proxy
+    end
+```
+
+- **Project access.** [ChatServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/ChatServiceImpl.java) uses `@PreAuthorize("@security.canViewProject(#projectId)")`. The permission lookup requires membership, VIEW permission and an active project. Another controller calling the same Spring-managed service through its proxy gets the same check.
+- **Personal history.** The service gets the user ID from `AuthUtil`. It passes `new ChatSessionId(projectId, userId)` to `getReferenceById`. Hibernate can use that reference's key to filter messages without loading the session first. Obtaining the reference alone proves neither existence nor permission.
+- **Thread boundary.** This call runs on the authenticated request thread. A separately scheduled generation worker cannot assume that thread's security context follows it. Check authorization before scheduling and carry trusted identity into the worker.
+
+### Why use LEFT JOIN FETCH with a read-only transaction?
+
+The [repository query](../src/main/java/com/Shubh/Projects/Prompt2App/repository/ChatMessageRepository.java) uses the Java association name `chatEvents`. Writing `m.events` would refer to a property that does not exist.
+
+```sql
+SELECT m FROM ChatMessage m
+LEFT JOIN FETCH m.chatEvents
+WHERE m.chatSession = :chatSession
+ORDER BY m.createdAt ASC, m.id ASC
+```
+
+| Part | What it does |
+| --- | --- |
+| `LEFT JOIN` | Keeps USER messages with no event rows. An inner join would drop them. |
+| `FETCH` | Initializes the event lists while loading the messages. Hibernate 7 returns each root message once even if several joined rows describe it. |
+| `@Transactional(readOnly = true)` | Keeps the persistence context available through DTO mapping. It does not select a fetch strategy. |
+
+With lazy loading alone, reading ten messages and accessing each uninitialized event list can cause **one message query plus ten collection queries**. Keeping the session open allows those reads. Accessing an unfetched list after the session closes can instead raise `LazyInitializationException`. The fetch join solves both problems for this collection. The separate permission check still does its own work.
+
+### Why message order and event order differ
+
+Imagine both turns below have matching timestamps. The ID breaks ties between messages. Each assistant starts its own event sequence at 1.
+
+| Message ID | Role | Example | Event sequence after loading |
+| ---: | --- | --- | --- |
+| 1 | USER | Create a todo app | Empty |
+| 2 | ASSISTANT | First reply | 1 Start, 2 Completed |
+| 3 | USER | Add dark mode | Empty |
+| 4 | ASSISTANT | Second reply | 1 Start, 2 Completed |
+
+Sorting globally by event sequence would put both starts together and leave the USER rows without a sequence. Instead, JPQL orders the messages, and [ChatMessage.chatEvents](../src/main/java/com/Shubh/Projects/Prompt2App/entity/ChatMessage.java) declares `@OrderBy("sequenceOrder ASC")`. Hibernate combined them in the observed SQL, shown with shorter aliases.
+
+```sql
+ORDER BY m.created_at, m.id, e.sequence_order
+```
+
+There is no need to repeat the event sort in JPQL. The annotation applies when loading the collection. Appending event 1 to an in-memory list containing event 2 still leaves `[2, 1]` until sorted or reloaded. Message timestamps reflect persistence after generation, so overlapping requests can appear in completion order.
+
+### Verify retrieval separately from DTO mapping
+
+**Repository check passed.** An isolated H2 test used the project's Spring Data repositories and Hibernate mappings. Two users each had four messages in project 101. All timestamps were tied, and each assistant's events were inserted in order 2, 1. After the read session closed, the lists remained accessible.
+
+```text
+Session (101, 7) → 7-1 []  7-2 [1, 2]  7-3 []  7-4 [1, 2]
+Session (101, 8) → 8-1 []  8-2 [1, 2]  8-3 []  8-4 [1, 2]
+Session (101, 9) → no messages
+```
+
+Each lookup issued one joined history query. The test bypassed HTTP and method security. The third case checks a missing session only.
+
+**Open issue at `786d536`.** The controller, service interface, implementation and [ChatMapper](../src/main/java/com/Shubh/Projects/Prompt2App/mapper/ChatMapper.java) import Spring AI's `org.springframework.ai.chat.model.ChatResponse`. The application defines its own [ChatResponse record](../src/main/java/com/Shubh/Projects/Prompt2App/dto/chat/ChatResponse.java). Compilation succeeded, but the generated `ChatMapperImpl` built a Spring AI response without copying any message fields. If the SQL looks right but the response lacks content, inspect the generated mapper before changing the query.
+
+For an end-to-end check, use two authorized accounts with different prompts in one project. Verify that each sees only its own messages, that USER entries survive with empty event lists, and that assistant events arrive in order. Also check that a nonmember is denied before history retrieval. These endpoint checks remain pending.
+
+## Phase 14
+
+### Why does a 45-second reply say “Thought for 3s”?
+
+Imagine asking Prompt2App to build a portfolio. Three seconds later, the first bit of text arrives. The app spends another 42 seconds reading files and writing code. How long did you wait for the reply to **start**?
+
+The old timer ran until the entire reply was complete, so it would have shown 45 seconds. The new timer records 3 seconds. Here's how that plays out in the local changes to [AIGenerationServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/AIGenerationServiceImpl.java).
+
+| Time | What happens | What the timer remembers |
+| --- | --- | --- |
+| 0s | The backend has checked permissions and opened or found the chat session. It starts the timer. | Waiting |
+| 1s | A chunk arrives with metadata but no text. | Waiting |
+| 3s | The first piece of the opening tag arrives, even if it's only `<mes`. | 3s |
+| 8s | The model requests a file. | 3s |
+| 45s | The stream finishes. The background worker can now save the reply. | 3s |
+
+This is an estimate of **time to first token (TTFT)**. We can see when the backend receives text. We can't tell how much of that time the model spent reasoning.
+
+The timer starts just before building the AI request. It includes any wait before the stream starts, the file tree lookup, the network trip and the model's initial processing. A tool call counts only if it happens before the first text arrives. Sending that text to the browser and saving the files happen later.
+
+### How do we remember the first chunk?
+
+Reactor calls `doOnNext` for every text chunk. If we updated the timer every time, the last chunk would overwrite the first measurement. We need to record the answer once and keep it until `doOnComplete` runs.
+
+The tutorial did this with `AtomicReference<Long>`. It saved the clock reading when the first text arrived and subtracted the start time later. Our version uses `System.nanoTime()` to measure elapsed time, so adjusting the system clock won't change the result. We store the elapsed time directly in an `AtomicLong`.
+
+Think of `-1` as “still waiting.” When the first non-empty chunk arrives, `compareAndSet(-1L, elapsedNanos)` means “write this value only if the timer still says -1.” Later chunks leave it alone. Even a whitespace-only chunk counts because the code checks whether the text is empty.
+
+### Why can't we just use a local long?
+
+Suppose we declare `long elapsed = -1L` outside the lambda and then write `elapsed = 3L` inside it. Java rejects that assignment. A local variable captured by a lambda must be **final or effectively final**. Effectively final means we never reassign it, even if we leave out the `final` keyword.
+
+We already use the same idea with `StringBuilder`. Calling `buffer.append(text)` changes the contents while `buffer` keeps pointing to the same object. The lambda can likewise update the number inside an `AtomicLong` while keeping the same reference.
+
+Each call to `streamResponse()` creates its own timer. That's why two users can generate apps at the same time without overwriting each other's measurements. A single request can move between threads. The callbacks still refer to the timer created for that call.
+
+### How does the last event we add appear first?
+
+The backend waits for a successful stream completion before creating the `THOUGHT` event. By then the parser has already numbered the other events from 1. We give the timing event position 0 and append it with `add()`.
+
+| When we look | Event order |
+| --- | --- |
+| Immediately after appending in Java | Start (1) → File edit (2) → Completed (3) → Thought (0) |
+| After Hibernate loads the list again | Thought (0) → Start (1) → File edit (2) → Completed (3) |
+
+This is [the collection ordering from phase 13](#why-message-order-and-event-order-differ) in action. The saved timing appears first on reload. The backend doesn't stream a live stopwatch to the browser.
+
+**What we checked.** In a local test, the first text arrived after about 1.15 seconds and the final chunk arrived another 1.2 seconds later. The saved event read “Thought for 1s” because `toSeconds()` keeps whole seconds. A reply that starts in under a second will show “Thought for 0s.” A stream with no text at all skips the timing event.
+
 ## End-to-end exercise
 
 Use a disposable development project. Creating it consumes quota, and submitting a chat can incur model charges and overwrite source files. Set `TOKEN` privately and substitute the ID returned by the first request.
@@ -840,7 +981,7 @@ ORDER BY path;
 
 ## Keeping this guide incremental
 
-For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline aa4e175..HEAD` to find the next commits and extend the [ledger](history.md).
+For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline 786d536..HEAD` to find the next commits and extend the [ledger](history.md).
 
 ---
 
