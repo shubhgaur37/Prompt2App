@@ -1,6 +1,6 @@
 # Prompt2App commit ledger
 
-[Return to the learning guide](README.md) · 128 commits through `786d536` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
+[Return to the learning guide](README.md) · 130 commits through `b7fc8bf` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
 
 To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b79 -- src/main/java`.
 
@@ -202,3 +202,12 @@ To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b7
 | ---: | --- | --- | --- |
 | 127 | `f883c4d` | 2026-12-20 | Updating Learnings |
 | 128 | `786d536` | 2026-12-20 | Implementing ChatService for getting chats |
+
+## Phase 14
+
+[Time to first text](README.md#phase-14)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 129 | `5c064a3` | 2026-12-20 | Implementing: timer to first Response and populating THOUGHT event |
+| 130 | `b7fc8bf` | 2026-12-20 | Updating README.md |

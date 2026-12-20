@@ -2,7 +2,7 @@
 
 How a Spring Boot project API grew into a service that creates React projects, reads their source files and streams edits back to the user.
 
-**Snapshot** · 128 commits on `main` through `786d536` · 13 March – 20 December 2026, by Git author date.
+**Snapshot** · 130 commits on `main` through `b7fc8bf` · 13 March – 20 December 2026, by Git author date.
 The [commit ledger](history.md) lists every commit in order. The chapters below explain the decisions behind them. Follow [one model request](#phase-11), then [diagnose timeouts and verify database writes](#phase-12). Phase 12 identifies settings that are still local.
 
 ## Reading map
@@ -22,7 +22,8 @@ The [commit ledger](history.md) lists every commit in order. The chapters below 
 | [11 · Advisor order, caching and chat persistence](#phase-11) | Trace one file read through two model calls and save ordered events | 117–123 |
 | [12 · Streaming and database diagnostics](#phase-12) | Trace two timeouts, interpret cache metrics and verify JDBC batching | 124–126 |
 | [13 · Personal chat history](#phase-13) | Authorize project access, isolate each session and load ordered events | 127–128 |
-| [14 · How long did we wait for a reply?](#phase-14) | Measure the first text chunk and show the timing first in chat history | Local changes |
+| [14 · How long did we wait for a reply?](#phase-14) | Measure the first text chunk and show the timing first in chat history | 129–130 |
+| [15 · Following concurrent requests](#phase-15) | See how requests stay separate and when to use a trace ID or generation ID | Local changes |
 
 For debugging, jump to [the HTTP 200 incident](#why-postman-showed-http-200-while-spring-security-logged-access-denied), [the repeated read](#why-the-same-file-was-read-again) or [the end-to-end exercise](#end-to-end-exercise).
 
@@ -905,7 +906,7 @@ For an end-to-end check, use two authorized accounts with different prompts in o
 
 Imagine asking Prompt2App to build a portfolio. Three seconds later, the first bit of text arrives. The app spends another 42 seconds reading files and writing code. How long did you wait for the reply to **start**?
 
-The old timer ran until the entire reply was complete, so it would have shown 45 seconds. The new timer records 3 seconds. Here's how that plays out in the local changes to [AIGenerationServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/AIGenerationServiceImpl.java).
+The old timer ran until the entire reply was complete, so it would have shown 45 seconds. The new timer records 3 seconds. Here's how that plays out in [AIGenerationServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/AIGenerationServiceImpl.java) after `5c064a3`.
 
 | Time | What happens | What the timer remembers |
 | --- | --- | --- |
@@ -948,6 +949,72 @@ This is [the collection ordering from phase 13](#why-message-order-and-event-ord
 
 **What we checked.** In a local test, the first text arrived after about 1.15 seconds and the final chunk arrived another 1.2 seconds later. The saved event read “Thought for 1s” because `toSeconds()` keeps whole seconds. A reply that starts in under a second will show “Thought for 0s.” A stream with no text at all skips the timing event.
 
+## Phase 15
+
+### How do we follow two requests running at the same time?
+
+Imagine you click “Add dark mode” for project 101. A second later, you ask the same project to “Fix the mobile menu” in another tab. One request finishes and the other fails. Both have the same user ID, project ID and chat session. Which change was saved?
+
+Here's how the logs might look with shortened trace IDs.
+
+```text
+[a1] AI generation started | projectId=101
+[b2] AI generation started | projectId=101
+[b2] Read_Files invoked | projectId=101 requested=2
+[a1] AI stream completed | projectId=101
+[b2] AI stream failed | projectId=101
+[a1] AI generation saved | projectId=101
+```
+
+Filter by `a1` and you can follow the first request through the background save. The line saying “stream completed” only means the model finished sending text. The separate “generation saved” line tells us the worker finished too. To match a particular browser tab to a trace, you'd also need a way to see that request's ID in the client.
+
+### How does the right reply reach the right tab?
+
+Each call to [streamResponse](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/AIGenerationServiceImpl.java) builds a separate prompt and returns its own stream. Spring subscribes to that stream for the HTTP response that requested it. The model receives the messages and tool results for that conversation. It doesn't need a trace ID in the prompt to route the reply.
+
+```mermaid
+flowchart LR
+    A["Tab A · dark mode"] --> P["Prompt A and tool results A"]
+    B["Tab B · mobile menu"] --> Q["Prompt B and tool results B"]
+    P --> S["Stream A · buffer and timer A"]
+    Q --> T["Stream B · buffer and timer B"]
+    S --> R["SSE response to tab A"]
+    T --> U["SSE response to tab B"]
+    S --> W["Save worker A"]
+    T --> X["Save worker B"]
+    W --> F["Project 101 files"]
+    X --> F
+```
+
+The two streams can use the same thread at different times. One stream can also move between threads. What matters is where we keep each request's data.
+
+| Part | What keeps it separate? |
+| --- | --- |
+| Shared `ChatClient` and `FileTreeAdvisor` | Each call builds its own request. The advisor keeps the project ID and file tree in local variables. |
+| `CodeGenerationTools` | Each generation creates a tool instance bound to its authorized project. The model supplies only paths. |
+| `StringBuilder` and `AtomicLong` | Each service call creates a fresh buffer and timer. The callbacks capture those objects for the lifetime of that stream. |
+| Chat history | The pair `(projectId, userId)` selects a personal session. Two tabs for the same user and project share that history. |
+
+### Why replace the generation ID with tracing?
+
+We first generated a UUID and passed it through the advisor context, tool constructor and save worker just to search the logs. With [Micrometer Tracing and Brave](../pom.xml), Spring Boot includes the current trace and span IDs in the logs automatically. We removed the UUID plumbing. The local setup needs no external tracing server.
+
+| Identifier | Question it answers |
+| --- | --- |
+| Trace ID | Which log lines belong to the same request flow, even across threads? |
+| Span ID | Which individual operation within that trace produced this log? Several lines can share one span. |
+| Generation ID | Which saved generation should the app show, retry or resume across separate HTTP requests? |
+
+For today's one-request generation flow, searching by trace ID is enough for debugging. If the app later offers a “resume generation” button, store a generation ID with the job. A retry could start a new trace while referring to the same job. Always check the user's permission before looking up that job.
+
+### What happens when the thread changes?
+
+The local [YAML configuration](../src/main/resources/application.yaml) sets `spring.reactor.context-propagation: auto`. This lets Reactor restore the current tracing information when callbacks run on another thread. If a future background task loses its trace, check the log just before scheduling and the first log inside the worker. See [Spring Boot's tracing guide](https://docs.spring.io/spring-boot/4.0/reference/actuator/tracing.html).
+
+**What we verified.** Two simulated Spring MVC requests with a mocked AI model had different trace IDs. The first kept its ID through the file tree lookup, a real `Read_Files` tool invocation against mocked storage, streaming and the background save callback. The second kept its own ID. The overlapping tabs above are an illustration. The check ran the requests one after the other.
+
+**What tracing cannot prevent.** Both workers in the diagram can still write to `101/src/App.tsx`. If each reads the same original file, the last save can erase the other edit. The traces help explain what happened. Preventing that conflict would require a separate rule, such as allowing only one active generation per project or checking the file version before saving.
+
 ## End-to-end exercise
 
 Use a disposable development project. Creating it consumes quota, and submitting a chat can incur model charges and overwrite source files. Set `TOKEN` privately and substitute the ID returned by the first request.
@@ -981,7 +1048,7 @@ ORDER BY path;
 
 ## Keeping this guide incremental
 
-For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline 786d536..HEAD` to find the next commits and extend the [ledger](history.md).
+For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline b7fc8bf..HEAD` to find the next commits and extend the [ledger](history.md).
 
 ---
 
