@@ -1,6 +1,6 @@
 # Prompt2App commit ledger
 
-[Return to the learning guide](README.md) · 123 commits through `7b79a48` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
+[Return to the learning guide](README.md) · 126 commits through `aa4e175` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
 
 To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b79 -- src/main/java`.
 
@@ -183,3 +183,13 @@ To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b7
 | 121 | `ee00504` | 2026-12-20 | updating Method for removing redundant check |
 | 122 | `1bc93f0` | 2026-12-20 | Updating Message Role for chat message |
 | 123 | `7b79a48` | 2026-12-20 | perf(ai): improve prompt caching by separating reusable instructions from dynamic file tree context |
+
+## Phase 12
+
+[Streaming and database diagnostics](README.md#phase-12)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 124 | `3852947` | 2026-12-20 | updating learnings |
+| 125 | `93894c0` | 2026-12-20 | Updated the prompt to reduce code flakiness |
+| 126 | `aa4e175` | 2026-12-20 | perf(chat): batch chat event inserts and remove redundant queries |

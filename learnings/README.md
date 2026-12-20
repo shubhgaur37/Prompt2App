@@ -2,8 +2,8 @@
 
 How a Spring Boot project API grew into a service that creates React projects, reads their source files and streams edits back to the user.
 
-**Snapshot** · 123 commits on `main` through `7b79a48` · 13 March – 20 December 2026, by Git author date.
-The [commit ledger](history.md) lists every commit in order. The chapters below explain the decisions behind them. The [chat event mappings](#chat-events-in-progress) are committed. The [phase 11 walkthrough](#phase-11) distinguishes committed changes from local work on chat persistence and prompt caching.
+**Snapshot** · 126 commits on `main` through `aa4e175` · 13 March – 20 December 2026, by Git author date.
+The [commit ledger](history.md) lists every commit in order. The chapters below explain the decisions behind them. Follow [one model request](#phase-11), then [diagnose timeouts and verify database writes](#phase-12). Phase 12 identifies settings that are still local.
 
 ## Reading map
 
@@ -20,6 +20,7 @@ The [commit ledger](history.md) lists every commit in order. The chapters below 
 | [9 · Tool loop](#phase-9) | Resolve the provider 400 and stop losing tool results | 110–113 |
 | [10 · Prompt engineering](#phase-10) | Choose the workflow by user intent and connect progress to chat events | 114–116 |
 | [11 · Advisor order, caching and chat persistence](#phase-11) | Trace one file read through two model calls and save ordered events | 117–123 |
+| [12 · Streaming and database diagnostics](#phase-12) | Trace two timeouts, interpret cache metrics and verify JDBC batching | 124–126 |
 
 For debugging, jump to [the HTTP 200 incident](#why-postman-showed-http-200-while-spring-security-logged-access-denied), [the repeated read](#why-the-same-file-was-read-again) or [the end-to-end exercise](#end-to-end-exercise).
 
@@ -525,7 +526,7 @@ A local H2 exercise persisted events in reverse order and loaded them as 1, 2. I
 
 User 7 asks to rename the heading in project 101. The model needs the current `src/App.tsx`. **One HTTP request can produce two model requests and one file read.** The file tree is fetched once, before either model request.
 
-**What is committed?** The [ledger](history.md#phase-11) continues from the previous learning update, `b2f8674`. At `7b79a48` the advisor changes are committed. The two-system-message setup, Responses configuration, parser, chat repositories and finalization described below are in the working tree. A checkout of that commit alone still references `AIPromptConfig.FILE_PATTERN`, which `5bd7959` removed. The local parser and service changes complete that transition.
+**At the end of phase 11.** The [ledger](history.md#phase-11) continues from the previous learning update, `b2f8674`. At `7b79a48` the advisor changes are committed. The two-system-message setup, Responses configuration, parser, chat repositories and finalization described below are in the working tree. A checkout of that commit alone still references `AIPromptConfig.FILE_PATTERN`, which `5bd7959` removed. Commit `aa4e175` later completed that transition. See [phase 12](#phase-12) for the resulting persistence flow.
 
 ### Which advisor runs first?
 
@@ -639,7 +640,172 @@ A local H2 comparison used an existing detached session and five new events. It 
 | Local worker · save each message, then save all events again | 2 | 2 | 5 | 5 | 14 |
 | Experiment · save both messages together and cascade once | 1 | 2 | 5 | 0 | 8 |
 
-The five event inserts are expected. The extra five reads came from handing already-persisted events back to a separate repository call for merging. The proposed simplification is `chatMessageRepository.saveAll(List.of(userMessage, assistantMessage))` with both sides linked and no second event save. This shares a repository transaction. It still issues multiple inserts with these identity-generated IDs. Counts can change with transaction boundaries and entity state.
+The five event inserts are expected. The extra five reads came from handing already-persisted events back to a separate repository call for merging. The simplification tested here and adopted in `aa4e175` is `chatMessageRepository.saveAll(List.of(userMessage, assistantMessage))` with both sides linked and no second event save. This shares a repository transaction. This initial experiment used identity-generated event IDs. [Phase 12](#why-switch-only-chatevent-to-a-sequence) explains the later switch to a sequence. Counts can change with transaction boundaries and entity state.
+
+## Phase 12
+
+### 20 December · Diagnose a long generation and verify its database writes
+
+**Snapshot at `aa4e175`.** The service now uses the two system messages, parses ordered events and saves both chat messages together. The [phase 11 experiments](#phase-11) explain why. The timeout values, JDBC batch settings and TRACE logger below are local changes in [application.yaml](../src/main/resources/application.yaml). A checkout of the Java commit alone does not enable JDBC batching.
+
+### Why a five-minute request failed after one minute
+
+A portfolio request of roughly 49 KB began streaming, then failed around the one-minute mark. The key evidence was the exception inside the repeated aggregation errors.
+
+```text
+OpenAIIoException: Stream failed
+  InterruptedIOException: timeout
+    RealCall.timeoutExit
+    StreamResetException: stream was reset: CANCEL
+```
+
+The OpenAI client timed out while reading the response. The trace gives no evidence of a context-window rejection. The later access denial occurred during error handling after the SSE response had already started. In the [earlier HTTP 200 incident](#why-postman-showed-http-200-while-spring-security-logged-access-denied), the model stream completed before the denial. Check the first failure before changing security rules.
+
+| Timer | What it covers | At failure | Local setting |
+| --- | --- | ---: | ---: |
+| `spring.mvc.async.request-timeout` | The outer asynchronous request, including tool rounds | 5 min | 10 min |
+| `spring.ai.openai.responses.timeout` | One outgoing Responses API call, including reading the stream | 60 s | 5 min |
+
+```mermaid
+sequenceDiagram
+    participant C as Client
+    participant A as Spring MVC
+    participant O as OpenAI client
+    participant W as File and chat worker
+    C->>A: POST /api/chat/stream
+    A->>O: Start a model call
+    O-->>A: Text chunks
+    A-->>C: HTTP 200 and SSE chunks
+    alt Call exceeds its deadline
+        O-->>A: Timeout while reading
+        A-->>C: Stream ends early
+        Note over A,W: onError skips doOnComplete and finalizeChat
+    else All model and tool rounds finish
+        O-->>A: Normal completion
+        A->>W: Schedule finalizeChat
+        A-->>C: SSE completes independently of the worker
+    end
+```
+
+Receiving tokens does not restart the [OkHttp call deadline](https://github.com/square/okhttp/blob/master/okhttp/src/commonJvmAndroid/kotlin/okhttp3/OkHttpClient.kt). Each subsequent model call gets its own timer. For example, three four-minute calls fit individually under five minutes but exceed the ten-minute outer budget. A timeout before completion leaves the client with partial text and skips this worker's file and message saves. A failure inside the scheduled worker requires separate diagnostics.
+
+**Verification.** A local interceptor with a dummy key observed a 60-second default and a 300-second call timeout after configuration. Spring bound the MVC setting to 600 seconds. This verified the settings without sending the portfolio to OpenAI. For a live retry, record start time, tool rounds, first error or normal completion, and whether the worker persisted the turn.
+
+### Reading the cache dashboard
+
+The December 20 chart showed a cache-read ratio near 39%. The daily aggregate shows reuse somewhere in the selected traffic. It cannot identify which request reused the editor prompt or prove the effect of the [prompt placement change](#why-a-long-system-prompt-produced-few-cache-reads).
+
+| Metric | How to read it |
+| --- | --- |
+| Cache-read ratio | Share of input tokens served from cache. A single request can have both reused and new tokens. |
+| Cache reads per write | Compare token volume read from cache with token volume written. A large spike can compress other days near zero on the chart. |
+| Cache writes | Newly cached input that may be reused later. A write by itself demonstrates no subsequent use. |
+
+**Worked example.** For 10,000 input tokens, 3,900 reads and 2,000 writes, the cached share is 39%, reads per write are 1.95× and 4,100 tokens are ordinary uncached input. Those numbers are illustrative. The chart alone does not give the write count. When writes are zero, avoid dividing by zero.
+
+For a controlled check, send two short prompts close together with the same model, tools and editor rules. Compare each model call's `usage.input_tokens`, `usage.input_tokens_details.cached_tokens` and `cache_write_tokens` in the same details object when available. Include tool rounds separately. A long new user prompt can lower the percentage even when the same number of editor tokens is reused. Compare latency and cost as well. See [OpenAI's prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching/).
+
+**Future code execution service.** `93894c0` clarified file creation and import checks after an unavailable Lucide `Github` export caused a blank page. The execution service can later run type checks and a production build, then feed failures back to the model for repair.
+
+### Six inserts and six extra reads
+
+The original worker saved USER and ASSISTANT separately, then called `chatEventRepository.saveAll(events)`. The assistant save had already persisted the six events through cascading. By the last repository call the events had IDs and were detached. Merging them triggered six lookups by ID in the observed trace.
+
+```java
+// Link the owning side before saving the assistant and its collection.
+for (ChatEvent event : chatEventList) {
+    event.setChatMessage(assistantMessage);
+}
+chatMessageRepository.saveAll(List.of(userMessage, assistantMessage));
+```
+
+This excerpt isolates the relationship handling in [finalizeChat](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/AIGenerationServiceImpl.java). The assistant already holds `chatEventList`. The actual loop also writes generated files. Those writes occur before the message transaction and are outside its rollback scope.
+
+| Question | What controls it? |
+| --- | --- |
+| Does saving the assistant also persist its events? | `cascade = ALL` propagates persistence. Each event still needs its parent to write the foreign key. |
+| Are both messages saved atomically? | One repository `saveAll` call shares a transaction for the two messages and cascaded events. |
+| Do six inserts open six connections? | A transaction normally checks out one pooled connection. HikariCP can reuse a physical connection across transactions. |
+| Can the inserts be sent together? | Hibernate can queue compatible statements and call JDBC `executeBatch()`. The driver determines how they travel to PostgreSQL. |
+
+Removing the second event save eliminates redundant reads. Batching addresses the remaining inserts. These are separate improvements. One JDBC batch can contain six SQL statements and does not guarantee one network round trip or a single multi-row SQL statement.
+
+### Why switch only ChatEvent to a sequence?
+
+`ChatMessage` still uses `IDENTITY`. Hibernate inserts each message to obtain its generated ID. With the same strategy on every child, Hibernate also needed an immediate insert per event. A [sequence-backed ChatEvent](../src/main/java/com/Shubh/Projects/Prompt2App/entity/ChatEvent.java) gets its ID before insertion, so Hibernate can queue the child rows once it has the assistant's ID.
+
+```mermaid
+flowchart TD
+    A["Save USER and ASSISTANT together"] --> B["Insert messages and obtain their IDs"]
+    B --> C["Cascade to six events linked to ASSISTANT"]
+    C --> D["Assign event IDs from the sequence allocation"]
+    D --> E["Queue six compatible inserts"]
+    E --> F["Flush at commit or when the batch fills"]
+    F --> G["Execute one JDBC batch for these six events"]
+```
+
+| Setting | What 25 means |
+| --- | --- |
+| `@SequenceGenerator(allocationSize = 25)` | Hibernate can reserve event IDs in blocks. PostgreSQL's sequence increment must match the allocation strategy. |
+| `hibernate.jdbc.batch_size: 25` | Up to 25 compatible statements per batch. A flush can send fewer. |
+
+The two sizes can differ. Reserving IDs can require additional sequence queries. Restarting can leave unused IDs, so replay uses `sequenceOrder` within a message. `hibernate.order_inserts` groups compatible inserts to help batches fill. See [Hibernate's batching guide](https://docs.hibernate.org/orm/7.2/userguide/html_single/#batch).
+
+### Verify batching in the console
+
+Merge these keys into the existing YAML sections. Enable TRACE while diagnosing and turn it off afterwards to reduce log volume.
+
+```yaml
+spring:
+  jpa:
+    properties:
+      hibernate:
+        order_inserts: true
+        jdbc:
+          batch_size: 25
+logging:
+  level:
+    org.hibernate.orm.jdbc.batch: TRACE
+```
+
+1. Restart and look for `Automatic JDBC statement batching enabled (maximum batch size 25)`. That only confirms configuration.
+2. Generate a reply and wait for the background worker. Filter by `ChatEvent#INSERT` so a session insert does not affect your count.
+3. Count **Executing JDBC batch** lines. Hibernate's `show-sql` can still print every individual INSERT.
+
+```text
+Adding to JDBC batch (1 / 25) - [ChatEvent#INSERT]
+...
+Adding to JDBC batch (6 / 25) - [ChatEvent#INSERT]
+Executing JDBC batch (6 / 25) - [ChatEvent#INSERT]
+```
+
+The shortened trace above came from a local six-event Hibernate check. An isolated PostgreSQL test counted batch executions and checked row counts on both fresh and migrated schemas.
+
+| Test | Observed event batches | Check |
+| --- | ---: | --- |
+| Six new events | 1 | Six rows added |
+| Another 26 after restart | 2 | All 26 added, including the final partial batch |
+| Existing highest ID 40 | 1 for six new events | First new ID 41, old row preserved |
+
+### Fresh database or existing data?
+
+**Fresh PostgreSQL database.** A separate test with `ddl-auto: update` and no initialization script created the sequence and passed both batch sizes. Resetting a real development database deletes records. If project IDs start over, old MinIO objects under the same IDs can collide with new projects. Plan cleanup or isolation of the `projects` bucket separately and preserve `project-starters`.
+
+**Existing IDENTITY database.** Changing the Java annotation alone cannot safely migrate existing IDs. The isolated migration test removed the identity property and initialized `chat_event_seq` above the existing range. With a pooled upper bound of 65 and allocation size 25, Hibernate could assign IDs 41–65. The test guarded the conversion so a restart could not reset the sequence. Verify the actual schema before writing.
+
+```sql
+SELECT is_identity, column_default
+FROM information_schema.columns
+WHERE table_schema = current_schema() AND table_name = 'chat_events' AND column_name = 'id';
+
+SELECT sequencename, increment_by, last_value
+FROM pg_sequences
+WHERE schemaname = current_schema() AND sequencename = 'chat_event_seq';
+```
+
+**What `mode: always` means.** [Spring Boot SQL initialization](https://docs.spring.io/spring-boot/reference/how-to/data-initialization.html) runs configured scripts on every startup, including PostgreSQL, by default before Hibernate schema management. `embedded` limits initialization to embedded databases and `never` disables it. Hibernate's `ddl-auto` is independent. `create` belongs to Hibernate's schema settings and can recreate tables. It is invalid as a Spring SQL initialization mode.
+
+The local initialization block is commented out. The referenced `db/chat-event-sequence.sql` is absent from this snapshot. For a database that still uses IDENTITY, supply and test a migration before enabling sequence-backed writes. The isolated migration exercise did not modify the application database.
 
 ## End-to-end exercise
 
@@ -674,7 +840,7 @@ ORDER BY path;
 
 ## Keeping this guide incremental
 
-For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline 7b79a48..HEAD` to find the next commits and extend the [ledger](history.md).
+For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline aa4e175..HEAD` to find the next commits and extend the [ledger](history.md).
 
 ---
 
@@ -736,7 +902,8 @@ sequenceDiagram
 
 The first denial is the one to investigate. The trace contains no timeout
 notification. Increasing `spring.mvc.async.request-timeout` to five minutes
-allows longer generations, but cannot restore authentication.
+allowed longer generations, but could not restore authentication. Compare the
+[later one-minute timeout](#why-a-five-minute-request-failed-after-one-minute).
 
 The file worker runs independently. At the time of the incident,
 `saveProjectFile()` only logged filenames. Those entries prove parsing reached
