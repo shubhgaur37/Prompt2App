@@ -14,8 +14,12 @@ import lombok.experimental.FieldDefaults;
 @AllArgsConstructor
 public class ChatEvent {
 
+    // IDENTITY forced an immediate INSERT for each event to get its generated ID.
+    // A sequence lets Hibernate assign IDs before flushing and batch the inserts.
+    // allocationSize reserves IDs in blocks of 25, independently of the JDBC batch size.
     @Id
-    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    @GeneratedValue(strategy = GenerationType.SEQUENCE, generator = "chat_event_gen")
+    @SequenceGenerator(name = "chat_event_gen", sequenceName = "chat_event_seq", allocationSize = 25)
     Long id;
 
     // This side writes the foreign key. The naming strategy derives chat_message_id

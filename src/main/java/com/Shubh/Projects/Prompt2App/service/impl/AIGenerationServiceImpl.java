@@ -1,8 +1,17 @@
 package com.Shubh.Projects.Prompt2App.service.impl;
 
+import com.Shubh.Projects.Prompt2App.entity.ChatEvent;
+import com.Shubh.Projects.Prompt2App.entity.ChatMessage;
+import com.Shubh.Projects.Prompt2App.entity.ChatSession;
+import com.Shubh.Projects.Prompt2App.entity.ChatSessionId;
+import com.Shubh.Projects.Prompt2App.enums.ChatEventType;
+import com.Shubh.Projects.Prompt2App.enums.MessageRole;
 import com.Shubh.Projects.Prompt2App.llm.AIPromptConfig;
+import com.Shubh.Projects.Prompt2App.llm.LLMResponseParser;
 import com.Shubh.Projects.Prompt2App.llm.advisors.FileTreeAdvisor;
 import com.Shubh.Projects.Prompt2App.llm.tools.CodeGenerationTools;
+import com.Shubh.Projects.Prompt2App.repository.ChatMessageRepository;
+import com.Shubh.Projects.Prompt2App.repository.ChatSessionRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.AIGenerationService;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
@@ -12,31 +21,39 @@ import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
+import org.springframework.ai.chat.messages.SystemMessage;
 import org.springframework.core.NestedExceptionUtils;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.util.List;
 import java.util.Map;
-import java.util.regex.Matcher;
 
 @Service
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 @RequiredArgsConstructor
 @Slf4j
 public class AIGenerationServiceImpl implements AIGenerationService {
+    ChatSessionRepository chatSessionRepository;
     ProjectFileService projectFileService;
     ChatClient chatClient;
     AuthUtil authUtil;
     FileTreeAdvisor fileTreeAdvisor;
+    LLMResponseParser llmResponseParser;
+
+    ChatMessageRepository chatMessageRepository;
 
     @Override
     @PreAuthorize("@security.canEditProject(#projectId)")
     public Flux<String> streamResponse(String userPrompt, Long projectId) {
         Long userId = authUtil.getCurrentUserId();
+
         // Create a chat session if not exists
-        createChatSessionIfNotExists(projectId, userId);
+        ChatSession chatSession = createChatSessionIfNotExists(projectId, userId);
 
         // Each call has its own builder. With one subscription, Reactor serializes appends
         // and the background worker reads the result only after completion.
@@ -50,7 +67,10 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
 
         return chatClient.prompt()
-                .system(AIPromptConfig.SYSTEM_PROMPT)
+                // Spring AI sends the first system message as top-level instructions,
+                // which GPT-6.2+ bills uncached. The next becomes a cacheable message.
+                .system("Follow the developer instructions.")
+                .messages(new SystemMessage(AIPromptConfig.SYSTEM_PROMPT))
                 .user(userPrompt)
                 .tools(codeGenerationTools)
                 .advisors(advisorSpec -> advisorSpec
@@ -75,8 +95,9 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 .doOnNext(llmResponseBuffer::append)
                 .doOnComplete(() -> {
                     log.info("Stream Processing Completed ........");
+
                     Schedulers.boundedElastic().schedule(() ->
-                            parseAndSaveProjectFiles(projectId, userId, llmResponseBuffer.toString()));
+                            finalizeChat(chatSession, llmResponseBuffer.toString(),userPrompt));
                 })
                 // Streaming can wrap the SDK error in a CompletionException.
                 .doOnError(error -> {
@@ -88,25 +109,44 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 });
     }
 
-    private void parseAndSaveProjectFiles(Long projectId, Long userId, String content) {
+    private void finalizeChat(ChatSession chatSession, String completeLLMResponse, String userPrompt) {
+        ChatSessionId chatSessionId = chatSession.getChatSessionId();
+        List<ChatEvent> chatEventList = llmResponseParser.parseChatEvents(completeLLMResponse);
 
-        // Create a single Matcher to retain the current match and search position.
-        // Calling matcher(content) repeatedly creates a new Matcher each time,
-        // losing the previous match state and causing IllegalStateException
-        // ("No match found") when group() is called.
-        Matcher matcher = AIPromptConfig.FILE_PATTERN.matcher(content);
+        // create a user message, events only saved for assistant message
+        ChatMessage userMessage = ChatMessage.builder()
+                .role(MessageRole.USER)
+                .chatSession(chatSession)
+                .content(userPrompt)
+                .build();
 
-        // Each find() advances to the next matching <file> block.
-        while (matcher.find()) {
+        // create assistant message
+        ChatMessage assistantMessage = ChatMessage.builder()
+                .role(MessageRole.ASSISTANT)
+                .chatEvents(chatEventList)
+                .chatSession(chatSession)
+                .content("--ASSISTANT MESSAGE--")
+                .build();
 
-            String filePath = matcher.group(1);    // Captured path attribute
-            String fileContent = matcher.group(2); // Complete file contents
-
-            projectFileService.saveProjectFile(projectId, userId, filePath, fileContent);
+        for (ChatEvent chatEvent : chatEventList) {
+            if (chatEvent.getType() == ChatEventType.FILE_EDIT) {
+                projectFileService.saveProjectFile(chatSessionId.getProjectId(), chatSessionId.getUserId(),
+                        chatEvent.getFilePath(), chatEvent.getContent());
+            }
+            // Cascading persists the events, but each event owns its message foreign key.
+            chatEvent.setChatMessage(assistantMessage);
         }
+
+        // Save both messages in one transaction. Saving the cascaded events again
+        // previously caused Hibernate to SELECT each detached event for a merge.
+        chatMessageRepository.saveAll(List.of(userMessage, assistantMessage));
     }
 
-    private void createChatSessionIfNotExists(Long projectId, Long userId) {
-
+    private ChatSession createChatSessionIfNotExists(Long projectId, Long userId) {
+        ChatSessionId chatSessionId = new ChatSessionId(projectId,userId);
+        return chatSessionRepository
+                .findById(chatSessionId)
+                .orElseGet(() -> chatSessionRepository
+                        .save(ChatSession.builder().chatSessionId(chatSessionId).build()));
     }
 }
