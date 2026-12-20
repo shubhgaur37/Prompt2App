@@ -164,8 +164,7 @@ public class ProjectServiceImpl implements ProjectService {
     @Override
     @PreAuthorize("@security.canViewProject(#projectId)")
     public ProjectResponse getUserProjectByID(Long projectId) {
-        Long userId = authUtil.getCurrentUserId();
-        Project project = getAccessibleProjectById(projectId, userId); // todo: Simplify the query -> authorisation done: soft deletion check still required
+        Project project = getActiveProjectById(projectId);
         return projectMapper.toProjectResponse(project);
     }
 
@@ -173,8 +172,7 @@ public class ProjectServiceImpl implements ProjectService {
     @Transactional
     @PreAuthorize("@security.canEditProject(#projectId)")
     public ProjectResponse updateProject(Long projectId, ProjectRequest request) {
-        Long userId = authUtil.getCurrentUserId();
-        Project project = getAccessibleProjectById(projectId, userId);
+        Project project = getActiveProjectById(projectId);
         project.setName(request.name());
         /*
          * Forces Hibernate to immediately execute the SQL UPDATE statement in the database.
@@ -191,13 +189,14 @@ public class ProjectServiceImpl implements ProjectService {
     @Transactional
     @PreAuthorize("@security.canDeleteProject(#projectId)")
     public void softDeleteProject(Long projectId) {
-        Long userId = authUtil.getCurrentUserId();
-        Project project = getAccessibleProjectById(projectId, userId);
+        Project project = getActiveProjectById(projectId);
         project.setDeletedAt(Instant.now());
     }
 
-    private Project getAccessibleProjectById(Long projectId, Long userId) {
-        return projectRepository.findAccessibleProjectById(projectId, userId)
+    // @PreAuthorize already checks membership and permissions. Recheck deletedAt
+    // because the project may have been deleted since authorization.
+    private Project getActiveProjectById(Long projectId) {
+        return projectRepository.findByIdAndDeletedAtIsNull(projectId)
                 .orElseThrow(() -> new ResourceNotFoundException("Project", projectId.toString()));
     }
 }
