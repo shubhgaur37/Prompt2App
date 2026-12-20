@@ -2,8 +2,8 @@
 
 How a Spring Boot project API grew into a service that creates React projects, reads their source files and streams edits back to the user.
 
-**Snapshot** · 116 commits on `main` through `e25bae9` · 13 March – 19 December 2026, by Git author date.
-The [commit ledger](history.md) lists every commit in order. The chapters below explain the decisions behind them. The [chat event mappings](#chat-events-in-progress) are committed. Saving and replaying those events is still pending.
+**Snapshot** · 123 commits on `main` through `7b79a48` · 13 March – 20 December 2026, by Git author date.
+The [commit ledger](history.md) lists every commit in order. The chapters below explain the decisions behind them. The [chat event mappings](#chat-events-in-progress) are committed. The [phase 11 walkthrough](#phase-11) distinguishes committed changes from local work on chat persistence and prompt caching.
 
 ## Reading map
 
@@ -19,6 +19,7 @@ The [commit ledger](history.md) lists every commit in order. The chapters below 
 | [8 · File tools](#phase-8) | Give the model paths first and file contents on demand | 102–109 |
 | [9 · Tool loop](#phase-9) | Resolve the provider 400 and stop losing tool results | 110–113 |
 | [10 · Prompt engineering](#phase-10) | Choose the workflow by user intent and connect progress to chat events | 114–116 |
+| [11 · Advisor order, caching and chat persistence](#phase-11) | Trace one file read through two model calls and save ordered events | 117–123 |
 
 For debugging, jump to [the HTTP 200 incident](#why-postman-showed-http-200-while-spring-security-logged-access-denied), [the repeated read](#why-the-same-file-was-read-again) or [the end-to-end exercise](#end-to-end-exercise).
 
@@ -178,7 +179,7 @@ The browser returning from checkout is a poor signal for granting access. The [p
 | Same composite foreign key | `chat_messages.user_id` | `chat_sessions.user_id` |
 | File → project | `project_files.project_id` | `projects.id` |
 
-`ChatSessionId` maps both columns explicitly. User 7 can have one session in project 101 and another in 102. User 8 gets a separate session in 101. Soft deletion leaves that pair reserved. The mapping establishes the constraint. The generation service's session creation method is still empty.
+`ChatSessionId` maps both columns explicitly. User 7 can have one session in project 101 and another in 102. User 8 gets a separate session in 101. Soft deletion leaves that pair reserved. The mapping establishes the constraint. The original session creation method was empty. The [phase 11 worker flow](#from-streamed-text-to-ordered-chat-events) uses the same pair to find or create a session.
 
 **What the client receives.** [ChatController](../src/main/java/com/Shubh/Projects/Prompt2App/controller/ChatController.java) returns `Flux<ServerSentEvent<String>>`. The controller wraps each text chunk as an SSE item. A `ResponseEntity` could set HTTP headers or a status for the whole stream. It cannot set a new HTTP status for every emitted chunk.
 
@@ -195,7 +196,7 @@ flowchart LR
 
 **Demo 1 · A space is code.** For chunks `"return"`, `" "`, a metadata-only response and `"value;"`, the buffer must contain `return value;`. Dropping blank strings would produce `returnvalue;`. The mapper can return null to suppress an item with `mapNotNull`. The Flux itself continues. A separate `StringBuilder` is created per service call. The current single subscription serializes appends even when execution changes threads. Sharing the returned Flux across independent subscriptions would require revisiting that assumption.
 
-**Demo 2 · A chunk can end halfway through a tag.** Reassemble the output before applying [FILE_PATTERN](../src/main/java/com/Shubh/Projects/Prompt2App/llm/AIPromptConfig.java). The real pattern expects newlines after the opening tag and before the closing tag.
+**Demo 2 · A chunk can end halfway through a tag.** The original service reassembled the output before applying `FILE_PATTERN`. That pattern expected newlines after the opening tag and before the closing tag.
 
 ```xml
 <message>Added a title.</message>
@@ -256,7 +257,7 @@ Destination key    101/src/main.tsx
 
 [ProjectServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/ProjectServiceImpl.java) lists objects recursively and copies each object server-side. Each metadata insert is flushed before the corresponding copy. An empty listing fails creation. A failure on the third copy can roll back the project, membership and metadata while leaving the first two objects in MinIO. No automatic cleanup is implemented. Generated edits in phase 6 use the opposite write order, uploading the content before saving metadata.
 
-**Regression to check in this snapshot.** The original copy in `e08426e` used `substring`. In `d7def0f` it changed to `replaceFirst(REACT_TEMPLATE + "/", "")`. The [prefix constant](../src/main/java/com/Shubh/Projects/Prompt2App/config/MinioBucketConfig.java) already ends in a slash. This JShell example reproduces why a normal source key retains the template directory.
+**Fixed in `c767ffa`.** Restoring `substring` corrects new project keys. Existing objects retain their old keys. The original copy in `e08426e` used `substring`. In `d7def0f` it changed to `replaceFirst(REACT_TEMPLATE + "/", "")`. The [prefix constant](../src/main/java/com/Shubh/Projects/Prompt2App/config/MinioBucketConfig.java) already ends in a slash. This JShell example reproduces why a normal source key retains the template directory.
 
 ```java
 String prefix = "prompt2app-react-starter-v1/";
@@ -289,6 +290,8 @@ WHERE pm.id.userId = :userId
 
 A previous in-memory Hibernate check covered all four results. The delayed save matters when deletion happens during model generation. A check before uploading still leaves a race if deletion happens after that lookup. The HTTP file-tree endpoint also checks view permission, so it may reject access before querying files.
 
+`ee00504` removed a repeated membership lookup from project operations already guarded by `@PreAuthorize`. The service still calls `findByIdAndDeletedAtIsNull` because a project can be deleted between authorization and loading it.
+
 ## Phase 8
 
 ### 18 December · Read only the source the model needs
@@ -299,7 +302,7 @@ A previous in-memory Hibernate check covered all four results. The delayed save 
 | --- | --- | --- |
 | How long does it live? | Shared component. Request data stays in local variables. | Constructed once per generation with a fixed project ID. |
 | How does it know the project? | Java advisor context, checked with `instanceof Long` | Constructor receives the authorized project ID. |
-| What does the model see? | A system message containing paths | A tool accepting a list of paths and returning file contents |
+| What does the model see? | Paths, originally in a system message and now in a [user message](#why-the-file-tree-goes-at-index-2-today) | A tool accepting a list of paths and returning file contents |
 
 The advisor parameter map stays in Java. The advisor explicitly turns the tree into a message. `mutate()` preserves the request context as the prompt changes. The model can choose file paths without supplying the project ID.
 
@@ -364,7 +367,7 @@ flowchart LR
     end
 ```
 
-**What changed in `4f34b79`.** Lower order runs earlier on the request. Spring AI repeats the advisors downstream of its tool loop. Returning `ToolCallingAdvisor.DEFAULT_ORDER - 1` places the tree lookup before that loop. Independently, copying the entire input list protects existing history. Insert the tree at index 1 after a leading system prompt, or at index 0 when there is none.
+**What changed in `4f34b79`.** Lower order runs earlier on the request. Spring AI repeats the advisors downstream of its tool loop. Returning `ToolCallingAdvisor.DEFAULT_ORDER - 1` places the tree lookup before that loop. Independently, copying the entire input list protects existing history. The original fix below assumed one leading system message. [Phase 11](#phase-11) generalizes this to any number of leading system messages.
 
 ```java
 List<Message> messages = new ArrayList<>(request.prompt().getInstructions());
@@ -514,7 +517,129 @@ Example assistant reply for one edit, shown in replay order.
 
 `mappedBy = "chatMessage"` points to the Java field that owns the foreign key. Set the event's parent when adding it to the message. Cascading alone does not assign the parent. `@OrderBy("sequenceOrder ASC")` sorts persisted events on retrieval. The code must assign sequence numbers. This is independent of Spring advisor priority.
 
-A local H2 exercise persisted events in reverse order and loaded them as 1, 2. It also exposed a missing value-equality implementation on `ChatSessionId`. Before enabling replay, decide how to handle assistant rows when `content` is required, initialize new event collections, and define how to prevent tied sequence numbers. The current worker parses file blocks. It does not persist this event history.
+A local H2 exercise persisted events in reverse order and loaded them as 1, 2. It also exposed a missing value-equality implementation on `ChatSessionId`. Before enabling replay, decide how to handle assistant rows when `content` is required, initialize new event collections, and define how to prevent tied sequence numbers. At this stage the worker only parsed file blocks. [Phase 11](#why-one-save-produces-several-sql-statements) shows how the local worker saves the event history.
+
+## Phase 11
+
+### 19–20 December · Follow one edit through the advisor chain
+
+User 7 asks to rename the heading in project 101. The model needs the current `src/App.tsx`. **One HTTP request can produce two model requests and one file read.** The file tree is fetched once, before either model request.
+
+**What is committed?** The [ledger](history.md#phase-11) continues from the previous learning update, `b2f8674`. At `7b79a48` the advisor changes are committed. The two-system-message setup, Responses configuration, parser, chat repositories and finalization described below are in the working tree. A checkout of that commit alone still references `AIPromptConfig.FILE_PATTERN`, which `5bd7959` removed. The local parser and service changes complete that transition.
+
+### Which advisor runs first?
+
+Spring AI sorts advisors by increasing order on the way to the model. The order in which the builder registers them can be misleading. [AIChatConfig](../src/main/java/com/Shubh/Projects/Prompt2App/config/AIChatConfig.java) registers the logger as a default, but it runs after the two lower-valued advisors in this setup.
+
+| Request order in Spring AI 2.1.1 | Job | Frequency in this example |
+| --- | --- | --- |
+| 1 · `FileTreeAdvisor` · `ToolCallingAdvisor.DEFAULT_ORDER - 1` | Fetch paths and insert them into the prompt | Once |
+| 2 · `ToolCallingAdvisor` · `DEFAULT_ORDER` | Manage the conversation and execute requested tools | One loop around two model calls |
+| 3 · `SimpleLoggerAdvisor` · `0` | Observe each downstream request and response | Twice |
+
+The subtraction places the tree advisor **before the tool loop**. A future advisor with a smaller order could still run before the tree advisor. The tree stays in the conversation for every round, so one database lookup can supply several model requests. A fresh chat request fetches the tree again.
+
+```mermaid
+sequenceDiagram
+    participant S as Generation service
+    participant F as FileTreeAdvisor
+    participant T as ToolCallingAdvisor
+    participant L as SimpleLoggerAdvisor
+    participant M as OpenAI
+    participant R as Read_Files
+    S->>F: Prompt and Java context for project 101
+    F->>F: Fetch paths once and insert them
+    F->>T: Forward the augmented request
+    T->>L: Round 1 with paths and user request
+    L->>M: Request 1
+    M-->>L: Assistant requests src/App.tsx
+    L-->>T: Forward the function call
+    T->>R: readFiles with src/App.tsx
+    R-->>T: Current source from MinIO
+    T->>T: Append assistant call and matching tool result
+    T->>L: Round 2 with the extended conversation
+    L->>M: Request 2
+    M-->>L: Generated edit, no further tool calls
+    L-->>T: Stream reply
+    T-->>F: Return through the outer advisor
+    F-->>S: Forward chunks to the SSE pipeline
+```
+
+Read the arrows back from OpenAI. The logger sees the tool request first. The tool advisor executes it in Java, then calls the downstream chain again. Returning through the outer advisor forwards the stream without re-entering its tree lookup. The diagram groups chunks by round for readability.
+
+### How to debug a repeated read
+
+Put breakpoints in [FileTreeAdvisor.adviseStream](../src/main/java/com/Shubh/Projects/Prompt2App/llm/advisors/FileTreeAdvisor.java) and [CodeGenerationTools.readFiles](../src/main/java/com/Shubh/Projects/Prompt2App/llm/tools/CodeGenerationTools.java). Inspect the messages entering the logger on each round.
+
+```text
+Round 1  SYSTEM(short) → SYSTEM(editor rules) → USER(paths) → USER(rename heading)
+Round 2  Same four messages → ASSISTANT(call Read_Files) → TOOL(source for that call)
+```
+
+- **Tree lookup repeats within one subscription.** Check whether the tree advisor moved inside the loop.
+- **Round 2 lacks the call or result.** Check whether an advisor rebuilt the list by filtering message types. This caused the [phase 9 loop](#why-the-same-file-was-read-again). Preserve both messages and their matching call ID.
+- **Both messages are present.** Inspect the actual tool result. A missing file or an unhelpful response can lead to another request. A prompt rule alone cannot enforce a read limit.
+
+With no tool request, the first response finishes the turn. Three successive tool rounds followed by a final answer give four model requests. One round can request several tools, and `Read_Files` can read several paths in one invocation. Count rounds, invocations and files separately. The textual `<tool>` tag only describes progress for the UI. It never executes Java.
+
+### Why the file tree goes at index 2 today
+
+**Advisor order controls when code runs. Message order controls what the model sees.** The service constructs the initial prompt before the first advisor starts. The advisor reads `projectId` from Java context, copies the full message list and inserts project data before the user's instruction.
+
+```java
+int index = 0;
+while (index < messageList.size() && messageList.get(index).getMessageType() == MessageType.SYSTEM) {
+    index++;
+}
+messageList.add(index, new UserMessage(fileTreeContext));
+```
+
+The loop skips the two leading system messages and stops at the first user message. Inserting at index 2 shifts that request to index 3. A hardcoded 2 would work today but would put the tree after the request with only one system message. The loop also handles zero or three leading system messages. Rebuilding the prompt with its original options and using `request.mutate()` keeps the advisor context available downstream.
+
+### Why a long system prompt produced few cache reads
+
+The Java message types above differ from the fields sent over HTTP. A local interception using a dummy key and Spring AI 2.1.1 showed this mapping for the Responses API.
+
+| Java input in order | Outgoing request | Purpose |
+| --- | --- | --- |
+| `.system("Follow the developer instructions.")` | Top-level `instructions` | Short guidance billed uncached on GPT-6.2 Sol |
+| `.messages(new SystemMessage(AIPromptConfig.SYSTEM_PROMPT))` | First `developer` message in `input` | Stable editor rules, 9,502 characters in the check |
+| Advisor's `UserMessage` | First `user` message | Project paths |
+| `.user(userPrompt)` | Second `user` message | Requested edit |
+
+Previously the full rules went into top-level `instructions`. Starting with GPT-6.2, the Responses API places that field after the cacheable input. Moving the rules to the first developer message lets different projects share the same opening text even when their trees differ. This is specific to the provider, model and adapter version. Recheck the serialized request after an upgrade. See [OpenAI's prompt caching guide](https://developers.openai.com/api/docs/guides/prompt-caching/).
+
+**Try two requests.** Keep the same model, tools and editor rules. Ask about the heading, then ask about colors. Compare `usage.input_tokens_details.cached_tokens` for the two requests. A cache write prepares a prefix for reuse. A read means a later request reused it. The dashboard shows token volumes, so a large uncached area alone cannot identify the cause of a miss.
+
+For this model, check for at least 1,024 matching visible input tokens and try again within the default 30-minute window. Characters and tokens are different units. A changed tool schema or early prompt edit can shorten the shared prefix. Unstable path ordering can shorten reuse within the tree. The local check verified message placement only. A live cache hit remains unverified.
+
+### From streamed text to ordered chat events
+
+The working service finds or creates the session for `(101, 7)`. After successful stream completion it schedules `finalizeChat` on bounded elastic. The SSE client can finish before the worker saves anything. A worker failure occurs outside the stream's `doOnError`.
+
+The [phase 10 example](#walk-through-one-edit) interleaves three tag types. Three separate scans would group all messages together, placing “Completed” before the file edit. The local `LLMResponseParser` uses a single `Matcher.find()` loop and assigns `events.size() + 1` as it goes.
+
+```text
+Response order    start → tool log → planning → file edit → completed
+Sequence number     1         2          3          4           5
+```
+
+For `<tool args="src/App.tsx">Reading</tool>`, group 2 identifies `tool`, group 3 holds the attributes and group 4 contains `Reading`. A second matcher validates the expected attribute inside that one tag. File bodies keep their indentation. The parser removes one protocol line break at each edge. An incomplete tag can go unmatched, so test truncated output as well as valid replies.
+
+`1bc93f0` reduced **stored** roles to USER and ASSISTANT. The worker saves the user's actual prompt and attaches the five events to one assistant message. Spring AI still needs ASSISTANT and TOOL messages during the live tool loop. The stored progress log alone cannot recreate the source returned by a tool. The assistant row currently uses placeholder content and replay remains pending.
+
+### Why one save produces several SQL statements
+
+`b06a9f9` added builders for sessions and messages. `@Builder.Default` preserves the initial token count of zero. Building the assistant with `.chatEvents(events)` gives Hibernate the children to cascade to. Each child also needs `event.setChatMessage(assistantMessage)` because that field writes the required foreign key. Without it, persistence can fail on the missing parent.
+
+A local H2 comparison used an existing detached session and five new events. It counted chat persistence only, excluding project file writes and verification queries.
+
+| Repository calls | Session reads | Message inserts | Event inserts | Event reads | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Local worker · save each message, then save all events again | 2 | 2 | 5 | 5 | 14 |
+| Experiment · save both messages together and cascade once | 1 | 2 | 5 | 0 | 8 |
+
+The five event inserts are expected. The extra five reads came from handing already-persisted events back to a separate repository call for merging. The proposed simplification is `chatMessageRepository.saveAll(List.of(userMessage, assistantMessage))` with both sides linked and no second event save. This shares a repository transaction. It still issues multiple inserts with these identity-generated IDs. Counts can change with transaction boundaries and entity state.
 
 ## End-to-end exercise
 
@@ -549,7 +674,7 @@ ORDER BY path;
 
 ## Keeping this guide incremental
 
-For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline e25bae9..HEAD` to find the next commits and extend the [ledger](history.md).
+For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline 7b79a48..HEAD` to find the next commits and extend the [ledger](history.md).
 
 ---
 

@@ -1,6 +1,6 @@
 # Prompt2App commit ledger
 
-[Return to the learning guide](README.md) · 116 commits through `e25bae9` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
+[Return to the learning guide](README.md) · 123 commits through `7b79a48` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
 
 To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b79 -- src/main/java`.
 
@@ -169,3 +169,17 @@ To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b7
 | 114 | `d76c43e` | 2026-12-19 | docs: document Prompt2App development journey, architectural decisions and debugging lessons |
 | 115 | `95ea829` | 2026-12-19 | Prompt update for capturing chat_events |
 | 116 | `e25bae9` | 2026-12-19 | Adding ChatEvent Entities and updating mappings |
+
+## Phase 11
+
+[Advisor order, caching and chat persistence](README.md#phase-11)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 117 | `b2f8674` | 2026-12-19 | Update Learnings with PromptEngineering |
+| 118 | `b06a9f9` | 2026-12-19 | Adding builder pattern to chat message and session |
+| 119 | `c767ffa` | 2026-12-20 | Fixing Path Generation Logic for files in MinIO |
+| 120 | `5bd7959` | 2026-12-20 | Moved LLM Response capturing expressions to parser |
+| 121 | `ee00504` | 2026-12-20 | updating Method for removing redundant check |
+| 122 | `1bc93f0` | 2026-12-20 | Updating Message Role for chat message |
+| 123 | `7b79a48` | 2026-12-20 | perf(ai): improve prompt caching by separating reusable instructions from dynamic file tree context |
