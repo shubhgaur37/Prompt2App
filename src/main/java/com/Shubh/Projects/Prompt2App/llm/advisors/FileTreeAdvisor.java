@@ -12,7 +12,7 @@ import org.springframework.ai.chat.client.advisor.api.StreamAdvisor;
 import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.MessageType;
-import org.springframework.ai.chat.messages.SystemMessage;
+import org.springframework.ai.chat.messages.UserMessage;
 import org.springframework.ai.chat.prompt.Prompt;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
@@ -52,12 +52,14 @@ public class FileTreeAdvisor implements StreamAdvisor {
         String fileTreeContext = "-------------File Tree Context-------------\n" +
                 projectFileService.getFileTree(projectId);
 
-        SystemMessage fileTreeMessage = new SystemMessage(fileTreeContext);
-        if (!messageList.isEmpty() && messageList.getFirst().getMessageType() == MessageType.SYSTEM) {
-            messageList.add(1, fileTreeMessage); // Immediately after the system prompt.
-        } else {
-            messageList.addFirst(fileTreeMessage);
+        // Index 2 works today because we start with two system messages.
+        // Skip all leading system messages so the file tree stays after the reusable
+        // instructions and before the user request even if that count changes.
+        int index = 0;
+        while (index < messageList.size() && messageList.get(index).getMessageType() == MessageType.SYSTEM) {
+            index++;
         }
+        messageList.add(index, new UserMessage(fileTreeContext));
 
         Prompt finalPrompt = new Prompt(messageList, chatClientRequest.prompt().getOptions());
 
@@ -72,7 +74,8 @@ public class FileTreeAdvisor implements StreamAdvisor {
 
     @Override
     public int getOrder() {
-        // Run once before the tool loop. Downstream advisors run again after each tool call.
+        // FileTreeAdvisor runs outside the tool-calling loop, so it fetches the file tree
+        // once at the start of each request. Later tool rounds reuse that same tree.
         return ToolCallingAdvisor.DEFAULT_ORDER - 1;
     }
 }
