@@ -13,19 +13,6 @@ public final class AIPromptConfig {
     private AIPromptConfig() {
     }
 
-    // Share compiled patterns, but call find() and group() on the same Matcher per input.
-    public static final Pattern MESSAGE_PATTERN = Pattern.compile(
-            "<message>(.*?)</message>",
-            Pattern.DOTALL
-    );
-
-    // Group 1 captures the project-relative path. Group 2 preserves multiline source code.
-    public static final Pattern FILE_PATTERN = Pattern.compile(
-            "<file\\s+path=\"([^\"]+)\">\\R(.*?)\\R</file>",
-            Pattern.DOTALL
-    );
-
-
     public static final String SYSTEM_PROMPT = """
             You are Prompt2App, an expert frontend engineer and UI/UX designer who creates
             and modifies production-quality React applications. A backend service parses
