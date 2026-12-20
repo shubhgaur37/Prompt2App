@@ -12,6 +12,7 @@ import lombok.experimental.FieldDefaults;
 @Table(name = "chat_events")
 @NoArgsConstructor
 @AllArgsConstructor
+@Builder
 public class ChatEvent {
 
     // IDENTITY forced an immediate INSERT for each event to get its generated ID.

@@ -30,8 +30,10 @@ import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Service
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
@@ -66,6 +68,17 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         );
         CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
 
+        // "Thought for" estimates backend time to first text (TTFT). It cannot isolate model reasoning.
+        // Start after authorization and session setup. Include the wait for subscription, file tree
+        // lookup, network latency, model processing and any tool calls before the first text chunk.
+        // The old timer ran until doOnComplete, including later tool calls and the rest of generation.
+        // Neither timer includes the background file and chat saves.
+        long startNanos = System.nanoTime();
+        // Java requires captured local variables inside lambda to be final or effectively final.
+        // Each invocation gets its own AtomicLong. The lambda changes its value
+        // without reassigning the firstTextNanos reference.
+        AtomicLong firstTextNanos = new AtomicLong(-1L);
+
         return chatClient.prompt()
                 // Spring AI sends the first system message as top-level instructions,
                 // which GPT-6.2+ bills uncached. The next becomes a cacheable message.
@@ -92,12 +105,19 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 })
                 // Preserve whitespace-only chunks. Example: "return", " ", null, "value;"
                 // must produce "return value;" even when metadata arrives between tokens.
-                .doOnNext(llmResponseBuffer::append)
+                .doOnNext(content -> {
+                    // -1 means no text yet. Even part of the opening <message> tag stops the timer.
+                    if (!content.isEmpty() && firstTextNanos.get() == -1L) {
+                        firstTextNanos.compareAndSet(-1L, System.nanoTime() - startNanos);
+                    }
+                    llmResponseBuffer.append(content);
+                })
                 .doOnComplete(() -> {
                     log.info("Stream Processing Completed ........");
+                    Duration timeToFirstText = Duration.ofNanos(Math.max(0L, firstTextNanos.get()));
 
                     Schedulers.boundedElastic().schedule(() ->
-                            finalizeChat(chatSession, llmResponseBuffer.toString(),userPrompt));
+                            finalizeChat(chatSession, llmResponseBuffer.toString(), userPrompt, timeToFirstText));
                 })
                 // Streaming can wrap the SDK error in a CompletionException.
                 .doOnError(error -> {
@@ -109,7 +129,8 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 });
     }
 
-    private void finalizeChat(ChatSession chatSession, String completeLLMResponse, String userPrompt) {
+    private void finalizeChat(ChatSession chatSession, String completeLLMResponse, String userPrompt, Duration timeToFirstText) {
+
         ChatSessionId chatSessionId = chatSession.getChatSessionId();
         List<ChatEvent> chatEventList = llmResponseParser.parseChatEvents(completeLLMResponse);
 
@@ -127,6 +148,16 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 .chatSession(chatSession)
                 .content("--ASSISTANT MESSAGE--")
                 .build();
+
+        // THOUGHT is a UI estimate of the initial wait. A metadata-only stream has no first text.
+        // Parsed events start at 1, so @OrderBy loads this event first even though we append it at the end of list
+        if (!completeLLMResponse.isEmpty()) {
+            chatEventList.add(ChatEvent.builder()
+                    .type(ChatEventType.THOUGHT)
+                    .content("Thought for " + timeToFirstText.toSeconds() + "s")
+                    .sequenceOrder(0)
+                    .build());
+        }
 
         for (ChatEvent chatEvent : chatEventList) {
             if (chatEvent.getType() == ChatEventType.FILE_EDIT) {
