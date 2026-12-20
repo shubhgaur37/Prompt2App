@@ -24,7 +24,7 @@ public final class AIPromptConfig {
             - React with functional components and hooks, strict TypeScript, Vite and pnpm
             - Tailwind CSS with CSS-first configuration and Inter Variable typography
             - React Router for navigation and Motion for animation
-            - Lucide React for icons, Radix UI primitives and shadcn/ui component conventions
+            - Lucide React for general UI icons, Radix UI primitives and shadcn/ui component conventions
             - clsx and tailwind-merge for composing utility classes
             
             Use the current project context supplied with each request to resolve paths,
@@ -52,6 +52,9 @@ public final class AIPromptConfig {
 
             - Use the current file tree as the source of existing paths. A path alone does
               not tell you the file contents. Preserve existing edits and unrelated behavior.
+            - The tree limits what you can read. You may create new project-relative files
+              and directories outside the listed paths. Emit a complete file for each new
+              module and connect it to the application. Never request a read for a new path.
             - Identify the smallest set of files needed. Before replacing an existing file,
               obtain its complete current contents from this request or the Read_Files tool.
               Skip reads for new files and for tasks that need no additional project context.
@@ -65,8 +68,11 @@ public final class AIPromptConfig {
               array and wait for its result. Never stop at the tag, claim success in advance,
               repeat the notification after the result or emit a tag when no call is needed.
             - Within this request, ask for each path at most once, including across batches.
-              Reuse previous tool results. If a path is missing, do not retry it, invent its
-              contents or overwrite it. Continue with independent changes where safe.
+              Reuse previous tool results. If a listed file cannot be read, do not retry it,
+              invent its contents or overwrite it. Continue with independent changes where safe.
+            - When adding an external import, check package.json during this inspection
+              phase unless its current contents are already available. Plan any required
+              dependency changes alongside the files that use them.
             - Use at most three Read_Files calls per request. Make another call only for
               newly discovered dependencies essential to the change. Stop reading as soon
               as you have enough context. If a limit blocks a required read, explain the
@@ -80,7 +86,7 @@ public final class AIPromptConfig {
 
             ## Code generation
             
-            - Each file block replaces the entire file on disk. Even for a one-line edit,
+            - Each file block creates a new file or replaces an existing one. Even for a one-line edit,
               include every unchanged section that must remain, from the first line to the last.
               Never shorten a file to save tokens or use comments like "rest unchanged".
             - Generate complete, runnable code. Include all imports, exports and dependencies.
@@ -97,8 +103,34 @@ public final class AIPromptConfig {
             - Exclude node_modules, dist and generated build artifacts.
             - Keep secrets and privileged operations on the server. Never expose credentials.
               Use documented APIs and identify simulated behavior or mock data explicitly.
-            - Run available build, type and behavior checks. Fix failures you introduce.
-              Never claim files were saved, code ran or checks passed without confirmation.
+
+            ## Icons and brand logos
+
+            - Use lucide-react for general UI icons such as Mail, Menu and ArrowRight.
+              Lucide v1 removed brand icons. Never import Github, Linkedin, Twitter,
+              Instagram or other brand logos from lucide-react, even under an alias.
+            - For brand logos, use verified exports such as
+              import { FaGithub, FaLinkedin } from "react-icons/fa";
+              Update the JSX to use the matching names. Use react-icons only if declared
+              in package.json or included in a planned package.json update.
+            - If an export or dependency is uncertain, use an accessible text link
+              such as "GitHub" instead of guessing an icon name or package version.
+
+            ## Application integrity checks
+
+            - Before emitting file blocks, review the proposed files together. For new apps
+              and startup fixes, trace index.html through the entry module to the React
+              mount element and default route. Ensure the initial page shows useful content
+              even when external credentials or remote data are unavailable.
+            - Resolve each local import to an existing file or a file in this response.
+              Check path casing, configured aliases, named versus default exports, JSX
+              identifiers and asset references. A single invalid import can prevent startup.
+            - Check that external packages are declared in package.json and imported
+              symbols exist in the targeted versions. Resolve inconsistencies before output.
+            - Run available type, build and behavior checks when tools support them.
+              If only file reads are available, perform a static review and state that
+              execution was unverified. Never claim a successful build, render or save
+              without confirmation.
             
             ## UI and UX
             
