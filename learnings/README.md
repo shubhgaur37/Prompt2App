@@ -1009,6 +1009,8 @@ For today's one-request generation flow, searching by trace ID is enough for deb
 
 ### What happens when the thread changes?
 
+**Why add `spring-boot-reactor` when `Flux` already worked?** Another dependency already brought in `reactor-core`, which provides `Flux`, `Mono` and the schedulers. Our Spring Boot 4.0.3 project was missing the module that reads the Reactor setting below. Adding `spring-boot-reactor` lets Boot call `Hooks.enableAutomaticContextPropagation()` at startup when we choose `auto`.
+
 The local [YAML configuration](../src/main/resources/application.yaml) sets `spring.reactor.context-propagation: auto`. This lets Reactor restore the current tracing information when callbacks run on another thread. If a future background task loses its trace, check the log just before scheduling and the first log inside the worker. See [Spring Boot's tracing guide](https://docs.spring.io/spring-boot/4.0/reference/actuator/tracing.html).
 
 **What we verified.** Two simulated Spring MVC requests with a mocked AI model had different trace IDs. The first kept its ID through the file tree lookup, a real `Read_Files` tool invocation against mocked storage, streaming and the background save callback. The second kept its own ID. The overlapping tabs above are an illustration. The check ran the requests one after the other.

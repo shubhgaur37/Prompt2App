@@ -59,15 +59,18 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc</artifactId>
         </dependency>
-        <!-- Trace requests locally without exporting spans to an external collector. -->
+        <!-- Spring Boot configures Brave tracing and includes trace and span IDs in logs. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-micrometer-tracing-brave</artifactId>
         </dependency>
+        <!-- Connects Micrometer's tracing API to the Brave tracer. -->
         <dependency>
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-tracing-bridge-brave</artifactId>
         </dependency>
+        <!-- reactor-core already provides Flux and Mono. This module lets Boot apply
+             spring.reactor.context-propagation=auto so trace IDs follow work across threads. -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-reactor</artifactId>
