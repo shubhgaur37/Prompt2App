@@ -16,12 +16,12 @@ import org.springframework.stereotype.Service;
 @RequiredArgsConstructor
 @Transactional(readOnly = true)
 public class UsageServiceImpl implements UsageService {
-    private final TelemetryService telemetry;
-    private final SubscriptionRepository subscriptions;
+    private final TelemetryService telemetryService;
+    private final SubscriptionRepository subscriptionRepository;
 
     @Override
     public UsageTodayResponse getTodayUsageOfUser(Long userId, Long projectId) {
-        var totals = telemetry.today(userId, projectId);
+        var totals = telemetryService.today(userId, projectId);
         var limits = getCurrentSubscriptionLimitsOfUser(userId);
         Integer limit = Boolean.TRUE.equals(limits.unlimitedAi()) ? null : limits.maxTokensPerDay();
         return new UsageTodayResponse(totals.getTokensUsed(), limit, null, null,
@@ -32,7 +32,7 @@ public class UsageServiceImpl implements UsageService {
 
     @Override
     public PlanLimitsResponse getCurrentSubscriptionLimitsOfUser(Long userId) {
-        return subscriptions.findFirstByUserIdAndStatusIn(userId,
+        return subscriptionRepository.findFirstByUserIdAndStatusIn(userId,
                         Set.of(SubscriptionStatus.ACTIVE, SubscriptionStatus.TRIAL, SubscriptionStatus.PAST_DUE))
                 .map(Subscription::getPlan)
                 .map(plan -> new PlanLimitsResponse(plan.getName(), plan.getMaxTokensPerDay(),
