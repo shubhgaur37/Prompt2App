@@ -1,0 +1,96 @@
+package com.Shubh.Projects.Prompt2App.llm.advisors;
+
+import com.Shubh.Projects.Prompt2App.entity.ChatSession;
+import com.Shubh.Projects.Prompt2App.entity.UsageLog;
+import com.Shubh.Projects.Prompt2App.service.TelemetryService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.ai.chat.client.ChatClientRequest;
+import org.springframework.ai.chat.client.ChatClientResponse;
+import org.springframework.ai.chat.client.advisor.ToolCallingAdvisor;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisor;
+import org.springframework.ai.chat.client.advisor.api.StreamAdvisorChain;
+import org.springframework.ai.chat.metadata.EmptyUsage;
+import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
+
+import java.time.Instant;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+
+// One advisor per generation. Tool rounds share the ID and counter, never another user's session.
+@RequiredArgsConstructor
+public class TelemetryAdvisor implements StreamAdvisor {
+    private final TelemetryService telemetry;
+    private final ChatSession session;
+    private final String traceId;
+    private final UUID generationId = UUID.randomUUID();
+    private final AtomicInteger calls = new AtomicInteger();
+    private MessageTokens totalTokens = new MessageTokens(0, 0);
+
+    public record MessageTokens(Integer input, Integer output) {}
+
+    // AIGenerationServiceImpl reads this snapshot on its background chat-save worker.
+    // completed() already added each round, so finalizeChat needs no SUM query on usage_logs.
+    public synchronized MessageTokens messageTokens() {
+        return calls.get() == 0 ? new MessageTokens(null, null) : totalTokens;
+    }
+
+    @Override
+    public int getOrder() {
+        // Inside the tool loop we see individual calls before Spring AI accumulates usage.
+        return ToolCallingAdvisor.DEFAULT_ORDER + 1;
+    }
+
+    @Override
+    public String getName() {
+        return "TelemetryAdvisor";
+    }
+
+    @Override
+    public Flux<ChatClientResponse> adviseStream(ChatClientRequest request, StreamAdvisorChain chain) {
+        // doOnComplete(() -> telemetry.record(usage)) would discard the lazy Mono without
+        // subscribing. usingWhen subscribes to one cleanup publisher and waits for it before
+        // forwarding completion or error. Cancellation triggers cleanup without a downstream signal.
+        return Flux.usingWhen(
+                // 1. resourceSupplier: create one builder when this model round is subscribed to.
+                Mono.fromSupplier(() -> UsageLog.builder().chatSession(session).generationId(generationId)
+                        .traceId(traceId).invocationOrder(calls.incrementAndGet()).createdAt(Instant.now())),
+                // 2. resourceClosure: start the model stream and observe each chunk as it arrives.
+                usageLogBuilder -> chain.nextStream(request).doOnNext(chunk -> capture(usageLogBuilder, chunk)),
+                // 3. asyncComplete: on normal completion, add this round to the totals and save it.
+                usageLogBuilder -> completed(usageLogBuilder.status(UsageLog.Status.COMPLETED).build()),
+                // 4. asyncError: on stream failure, save any usage received before the error.
+                (usageLogBuilder, error) -> telemetry.record(usageLogBuilder.status(UsageLog.Status.FAILED).build()),
+                // 5. asyncCancel: e.g. the SSE client disconnects and cancellation reaches this round.
+                usageLogBuilder -> telemetry.record(usageLogBuilder.status(UsageLog.Status.CANCELLED).build()));
+    }
+
+    // Both synchronized methods lock this generation's advisor. The read-modify-write is atomic
+    // and messageTokens() sees the update across threads. Other generations have their own locks.
+    // The lock is released when this method returns the Mono, before the asynchronous JPA write.
+    private synchronized Mono<Void> completed(UsageLog call) {
+        // Count the final snapshot once per tool round, before the outer stream finishes.
+        totalTokens = new MessageTokens(add(totalTokens.input(), call.getPromptTokens()),
+                add(totalTokens.output(), call.getCompletionTokens()));
+        return telemetry.record(call);
+    }
+
+    private Integer add(Integer previous, Integer current) {
+        return previous == null || current == null ? null : previous + current;
+    }
+
+    private void capture(UsageLog.UsageLogBuilder usageLogBuilder, ChatClientResponse chunk) {
+        // The same builder collects metadata from many chunks of a single model response.
+        if (chunk.chatResponse() == null) return;
+        var metadata = chunk.chatResponse().getMetadata();
+        if (metadata.getModel() != null && !metadata.getModel().isBlank()) usageLogBuilder.model(metadata.getModel());
+        if (metadata.getId() != null && !metadata.getId().isBlank()) usageLogBuilder.responseId(metadata.getId());
+
+        // A final metadata-only chunk can contain the entire call's usage. Never sum snapshots.
+        var usage = metadata.getUsage();
+        if (usage == null || usage instanceof EmptyUsage) return;
+        usageLogBuilder.promptTokens(usage.getPromptTokens()).completionTokens(usage.getCompletionTokens())
+                .totalTokens(usage.getTotalTokens()).cachedTokens(usage.getCacheReadInputTokens())
+                .cacheWriteTokens(usage.getCacheWriteInputTokens());
+    }
+}

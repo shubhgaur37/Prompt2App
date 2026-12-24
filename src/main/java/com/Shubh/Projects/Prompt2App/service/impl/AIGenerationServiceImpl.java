@@ -9,6 +9,9 @@ import com.Shubh.Projects.Prompt2App.enums.MessageRole;
 import com.Shubh.Projects.Prompt2App.llm.AIPromptConfig;
 import com.Shubh.Projects.Prompt2App.llm.LLMResponseParser;
 import com.Shubh.Projects.Prompt2App.llm.advisors.FileTreeAdvisor;
+import com.Shubh.Projects.Prompt2App.llm.advisors.TelemetryAdvisor;
+import com.Shubh.Projects.Prompt2App.service.TelemetryService;
+import io.micrometer.tracing.Tracer;
 import com.Shubh.Projects.Prompt2App.llm.tools.CodeGenerationTools;
 import com.Shubh.Projects.Prompt2App.repository.ChatMessageRepository;
 import com.Shubh.Projects.Prompt2App.repository.ChatSessionRepository;
@@ -43,6 +46,8 @@ public class AIGenerationServiceImpl implements AIGenerationService {
     ChatClient chatClient;
     AuthUtil authUtil;
     FileTreeAdvisor fileTreeAdvisor;
+    TelemetryService telemetryService;
+    Tracer tracer;
     LLMResponseParser llmResponseParser;
 
     ChatMessageRepository chatMessageRepository;
@@ -64,6 +69,10 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 "projectId", projectId
         );
         CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
+        // Capture the trace before switching threads. One upstream trace can span several generations.
+        var span = tracer.currentSpan();
+        var telemetry = new TelemetryAdvisor(telemetryService, chatSession,
+                span == null ? null : span.context().traceId());
 
         // "Thought for" estimates backend time to first text (TTFT). It cannot isolate model reasoning.
         // Start after authorization and session setup. Include the wait for subscription, file tree
@@ -86,7 +95,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 .tools(codeGenerationTools)
                 .advisors(advisorSpec -> advisorSpec
                         .params(advisorParams)
-                        .advisors(fileTreeAdvisor))
+                        .advisors(fileTreeAdvisor, telemetry))
                 .stream()
                 .chatResponse()
                 // A chunk can carry usage or finish metadata without generated text.
@@ -121,11 +130,13 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                             projectId, elapsedMillis(startNanos), llmResponseBuffer.length());
                     Duration timeToFirstText = Duration.ofNanos(Math.max(0L, firstTextNanos.get()));
 
-                    // Only normal completion schedules persistence. Once scheduled, this task
-                    // runs independently of the Flux. Its failures cannot reach doOnError below.
+                    // usingWhen in TelemetryAdvisor has already finished each round's usage write
+                    // attempt. Here doOnComplete explicitly schedules a separate chat save. SSE
+                    // doesn't wait for this worker and its failures cannot reach doOnError below.
                     Schedulers.boundedElastic().schedule(() -> {
                         try {
-                            finalizeChat(chatSession, llmResponseBuffer.toString(), userPrompt, timeToFirstText);
+                            finalizeChat(chatSession, llmResponseBuffer.toString(), userPrompt,
+                                    timeToFirstText, telemetry.messageTokens());
                             log.info("AI generation saved | projectId={} totalMs={}",
                                     projectId, elapsedMillis(startNanos));
                         } catch (Exception ex) {
@@ -148,7 +159,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
     }
 
     private void finalizeChat(ChatSession chatSession, String completeLLMResponse, String userPrompt,
-                              Duration timeToFirstText) {
+                              Duration timeToFirstText, TelemetryAdvisor.MessageTokens tokens) {
 
         ChatSessionId chatSessionId = chatSession.getChatSessionId();
         List<ChatEvent> chatEventList = llmResponseParser.parseChatEvents(completeLLMResponse);
@@ -161,6 +172,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         // create a user message, events only saved for assistant message
         ChatMessage userMessage = ChatMessage.builder()
                 .role(MessageRole.USER)
+                .tokensUsed(tokens.input())
                 .chatSession(chatSession)
                 .content(userPrompt)
                 .build();
@@ -168,6 +180,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         // create assistant message
         ChatMessage assistantMessage = ChatMessage.builder()
                 .role(MessageRole.ASSISTANT)
+                .tokensUsed(tokens.output())
                 .chatEvents(chatEventList)
                 .chatSession(chatSession)
                 .content("--ASSISTANT MESSAGE--")
@@ -178,6 +191,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         if (!completeLLMResponse.isEmpty()) {
             chatEventList.add(ChatEvent.builder()
                     .type(ChatEventType.THOUGHT)
+                    .tokensUsed(0) // This timing label is generated locally.
                     .content("Thought for " + timeToFirstText.toSeconds() + "s")
                     .sequenceOrder(0)
                     .build());

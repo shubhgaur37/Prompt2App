@@ -51,8 +51,9 @@ public class ChatMessage {
     @Column(columnDefinition = "text", nullable = false)
     String content; // User prompt. The NOT NULL constraint also applies to assistant rows.
 
-    @Builder.Default
-    Integer tokensUsed = 0;
+    // USER includes all input context across tool rounds. ASSISTANT holds total output.
+    // Null means at least one call did not report the corresponding count.
+    Integer tokensUsed;
 
     @CreationTimestamp
     Instant createdAt;
