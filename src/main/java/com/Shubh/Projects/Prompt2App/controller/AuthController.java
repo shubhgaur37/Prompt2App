@@ -4,6 +4,7 @@ import com.Shubh.Projects.Prompt2App.dto.auth.AuthResponse;
 import com.Shubh.Projects.Prompt2App.dto.auth.LoginRequest;
 import com.Shubh.Projects.Prompt2App.dto.auth.SignUpRequest;
 import com.Shubh.Projects.Prompt2App.dto.auth.UserProfileResponse;
+import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.AuthService;
 import com.Shubh.Projects.Prompt2App.service.UserService;
 import jakarta.validation.Valid;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.*;
 public class AuthController {
     AuthService authService;
     UserService userService;
+    AuthUtil authUtil;
 
     @PostMapping("/signup")
     public ResponseEntity<AuthResponse> signUp(@RequestBody @Valid SignUpRequest request) {
@@ -33,7 +35,7 @@ public class AuthController {
 
     @GetMapping("/me")
     public ResponseEntity<UserProfileResponse> getProfile() {
-        Long userId = 1L; // Todo: Update with JWT token logic later
+        Long userId = authUtil.getCurrentUserId();
         return ResponseEntity.ok(userService.getProfile(userId));
 
     }
