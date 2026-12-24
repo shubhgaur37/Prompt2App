@@ -1,6 +1,6 @@
 package com.Shubh.Projects.Prompt2App.service;
 
-import org.springframework.ai.chat.model.ChatResponse;
+import com.Shubh.Projects.Prompt2App.dto.chat.ChatResponse;
 
 import java.util.List;
 
