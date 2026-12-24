@@ -26,7 +26,7 @@ public class Subscription {
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "plan_id", nullable = false)
-    private Plan plan;
+    Plan plan;
 
     @Enumerated(value = EnumType.STRING)
     SubscriptionStatus status;
