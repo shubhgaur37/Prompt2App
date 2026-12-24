@@ -29,8 +29,7 @@ public class CodeGenerationTools {
     /**
      * Circuit Breaking Yet to implement to prevent hallucination of LLM
      */
-    // TODO: Limit tool calls and file reads per generation to prevent
-    // excessive token usage and repeated calls caused by LLM hallucinations.
+    // TODO: Limit tool calls and file reads per generation to prevent excessive token usage and repeated calls caused by LLM hallucinations.[Later]
 
     // Keep projectId out of the tool parameters. The model could supply another project's ID
     // and read files outside the project authorized for this request. Use the constructor ID instead.
