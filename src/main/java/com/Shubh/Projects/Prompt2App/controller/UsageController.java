@@ -3,6 +3,8 @@ package com.Shubh.Projects.Prompt2App.controller;
 import com.Shubh.Projects.Prompt2App.dto.subscription.PlanLimitsResponse;
 import com.Shubh.Projects.Prompt2App.dto.subscription.UsageTodayResponse;
 import com.Shubh.Projects.Prompt2App.service.UsageService;
+import com.Shubh.Projects.Prompt2App.security.AuthUtil;
+import org.springframework.web.bind.annotation.RequestParam;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -17,16 +19,16 @@ import org.springframework.web.bind.annotation.RestController;
 @FieldDefaults(makeFinal = true, level = AccessLevel.PRIVATE)
 public class UsageController {
     UsageService usageService;
+    AuthUtil authUtil;
 
     @GetMapping("/today")
-    public ResponseEntity<UsageTodayResponse> getTodayUsage() {
-        Long userId = 1L;
-        return ResponseEntity.ok(usageService.getTodayUsageOfUser(userId));
+    public ResponseEntity<UsageTodayResponse> getTodayUsage(@RequestParam(required = false) Long projectId) {
+        return ResponseEntity.ok(usageService.getTodayUsageOfUser(authUtil.getCurrentUserId(), projectId));
     }
 
     @GetMapping("/limit")
     public ResponseEntity<PlanLimitsResponse> getPlanLimits() {
-        Long userId = 1L;
+        Long userId = authUtil.getCurrentUserId();
         return ResponseEntity.ok(usageService.getCurrentSubscriptionLimitsOfUser(userId));
     }
 }

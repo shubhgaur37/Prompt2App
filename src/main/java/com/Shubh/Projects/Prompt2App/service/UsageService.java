@@ -5,7 +5,7 @@ import com.Shubh.Projects.Prompt2App.dto.subscription.UsageTodayResponse;
 
 public interface UsageService {
 
-    UsageTodayResponse getTodayUsageOfUser(Long userId);
+    UsageTodayResponse getTodayUsageOfUser(Long userId, Long projectId);
 
     PlanLimitsResponse getCurrentSubscriptionLimitsOfUser(Long userId);
 }
