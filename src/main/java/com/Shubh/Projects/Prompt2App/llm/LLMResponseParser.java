@@ -2,6 +2,9 @@ package com.Shubh.Projects.Prompt2App.llm;
 
 import com.Shubh.Projects.Prompt2App.entity.ChatEvent;
 import com.Shubh.Projects.Prompt2App.enums.ChatEventType;
+import com.knuddels.jtokkit.Encodings;
+import com.knuddels.jtokkit.api.Encoding;
+import com.knuddels.jtokkit.api.EncodingType;
 import org.springframework.stereotype.Component;
 
 import java.util.ArrayList;
@@ -11,6 +14,7 @@ import java.util.regex.Pattern;
 
 @Component
 public class LLMResponseParser {
+    private static final Encoding ENCODING = Encodings.newLazyEncodingRegistry().getEncoding(EncodingType.O200K_BASE);
 
     // Separate find() loops group events by type, so a completion message could come
     // before the file it describes. One matcher visits all tags in response order.
@@ -60,6 +64,8 @@ public class LLMResponseParser {
                 }
             }
 
+            // OpenAI reports usage per call, so estimate each stored body without its protocol tags.
+            event.setTokensUsed(ENCODING.countTokensOrdinary(event.getContent()));
             event.setSequenceOrder(events.size() + 1);
             events.add(event);
         }

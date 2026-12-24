@@ -8,6 +8,7 @@ public record ChatEventResponse(
         Integer sequenceOrder,
         String content,
         String filePath, // NULL unless FILE_EDIT
-        String metadata
+        String metadata,
+        Integer tokensUsed
 ) {
 }

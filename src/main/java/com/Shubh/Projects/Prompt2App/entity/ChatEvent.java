@@ -42,6 +42,9 @@ public class ChatEvent {
 
     String filePath; // NULL unless FILE_EDIT
 
+    // Local estimate for the event body only. Never add it to provider usage.
+    Integer tokensUsed;
+
     // PostgreSQL stores this as plain text, so it does not validate any JSON stored here.
     @Column(columnDefinition = "text")
     String metadata;
