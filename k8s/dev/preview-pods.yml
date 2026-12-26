@@ -1,0 +1,279 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: preview-pool
+  namespace: prompt2app-dev-namespace
+
+spec:
+  # Warm pool architecture instead of on-demand Pod creation.
+  # Maintains two pre-initialized idle Pods to reduce preview startup latency.
+  # The replica count represents idle capacity, not total preview capacity.
+  replicas: 2
+
+  # Changing a Pod's status from idle to assigned removes it from the
+  # ReplicaSet's selector, triggering the creation of a replacement idle Pod.
+  # Assigned Pods are subsequently managed by the Spring Boot deployment service.
+  # Pod assignment must be atomic to prevent concurrent project claims.
+  # The deployment service must also ensure that the ReplicaSet has released
+  # ownership of the assigned Pod before independently managing its lifecycle.
+  selector:
+    matchLabels:
+      app: preview
+      status: idle
+
+  # Changes to the Pod template create a new Deployment revision and ReplicaSet.
+  # Kubernetes performs a rolling update to gradually replace the old Pods.
+  #
+  # Previous ReplicaSets are retained with zero replicas to support rollbacks.
+  # Changing only the replica count does not create a new revision.
+  #
+  # kubectl rollout history deployment/preview-pool
+  # kubectl rollout status deployment/preview-pool
+  # kubectl get replicasets
+  template:
+    metadata:
+      labels:
+        app: preview
+        status: idle
+
+    spec:
+      # Runner and syncer reside in the same Pod because they share the
+      # project workspace and lifecycle. Each Pod serves one project.
+      containers:
+
+        # ----------------------------------------------------------------------
+        # Runner Container
+        # ----------------------------------------------------------------------
+
+        # Node.js provides the runtime for React, TypeScript and Vite.
+        # A React-specific image is unnecessary because React and other
+        # frontend libraries are installed as project-specific dependencies.
+        - name: preview
+          image: node:22-alpine
+          workingDir: /app
+
+          # npm comes bundled with Node.js and is used to install pnpm globally.
+          # pnpm reuses package contents through a content-addressable store,
+          # reducing repeated downloads across generated projects.
+          #
+          # Kubernetes command overrides the Docker image's ENTRYPOINT,
+          # while args overrides the image's CMD.
+          #
+          # /bin/sh -c starts a shell that executes the supplied command string.
+          # The && operator ensures that sleep executes only if pnpm
+          # installation completes successfully.
+          #
+          # A container remains running while its main process is running.
+          # sleep infinity keeps the container alive after initialization
+          # while waiting for project assignment from the deployment service.
+          #
+          # Additional processes can later be started inside the running
+          # container using kubectl exec or the Kubernetes exec API.
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              npm install -g pnpm@10 && sleep infinity
+
+          # Verifies that pnpm is available before the container is considered ready.
+          # This represents warm pool readiness, not Vite application readiness.
+          #
+          # initialDelaySeconds specifies how long Kubernetes waits before
+          # performing the first readiness check.
+          # periodSeconds specifies the interval between subsequent checks.
+          #
+          # Since pnpm is installed during container startup, initial checks
+          # may fail until installation completes.
+          #
+          # A failed readiness probe does not restart the container.
+          # It marks the container as not ready until the probe succeeds.
+          readinessProbe:
+            exec:
+              command: ["pnpm", "--version"]
+            initialDelaySeconds: 2
+            periodSeconds: 5
+
+          # Vite serves the application and HMR WebSocket on port 5173.
+          # containerPort documents the listening port without exposing
+          # the container externally or performing port mapping.
+          ports:
+            - containerPort: 5173
+
+          # Requests influence scheduling and resource allocation.
+          # CPU limits can cause throttling, while exceeding memory limits
+          # can result in OOM termination.
+          resources:
+            requests:
+              cpu: "100m"
+              memory: "256Mi"
+            limits:
+              cpu: "1000m"
+              memory: "1Gi"
+
+          volumeMounts:
+            # Project source files shared with the syncer container.
+            - name: workspace
+              mountPath: /app
+
+            # Shared node-local dependency store for pnpm.
+            - name: pnpm-store
+              mountPath: /pnpm-store
+
+          # After project assignment, the deployment service will execute:
+          #
+          # pnpm install --store-dir /pnpm-store --prefer-offline
+          # pnpm dev --host 0.0.0.0 --port 5173 --strictPort
+          #
+          # --store-dir specifies the shared dependency store.
+          # --prefer-offline prefers cached packages but allows new downloads.
+          # --host 0.0.0.0 makes Vite accessible through the Pod's IP address.
+          # --strictPort prevents Vite from silently switching ports.
+          #
+          # These commands run as additional processes inside the existing
+          # container rather than requiring a new container or Pod.
+          #
+          # Vite application readiness must be verified separately before
+          # registering the preview route in Redis.
+
+        # ----------------------------------------------------------------------
+        # Syncer Container
+        # ----------------------------------------------------------------------
+
+        # Uses the MinIO CLI (mc) to download and synchronize project files
+        # from MinIO, which runs independently outside the Kubernetes cluster.
+        #
+        # The syncer initiates outbound connections and does not require
+        # its own Kubernetes Service or Deployment.
+        #
+        # The development image includes shell utilities required for
+        # keeping the syncer idle and executing synchronization commands.
+        #
+        # The standard Chainguard image is a minimal container image that
+        # does not include /bin/sh. Attempting to execute a shell inside
+        # that image results in a container initialization error.
+        #
+        # A container image does not necessarily include a shell or
+        # common utilities such as sleep, curl and ls.
+        - name: syncer
+          image: cgr.dev/chainguard/minio-client:latest-dev
+
+          # The image's default entrypoint is designed to execute MinIO
+          # CLI commands. A standalone CLI process may exit once its
+          # command completes, causing the container to stop.
+          #
+          # Kubernetes command overrides the image's default ENTRYPOINT,
+          # while args supplies the command string to the shell.
+          #
+          # Effectively executes:
+          # /bin/sh -c "sleep infinity"
+          #
+          # sleep infinity keeps the container running as part of the warm
+          # pool, even though no project has been assigned yet.
+          #
+          # After project assignment, the deployment service will execute
+          # MinIO CLI commands inside this running container using the
+          # Kubernetes exec API, without stopping the original sleep process.
+          #
+          # Example of manually executing an additional process:
+          # kubectl exec <pod-name> -c syncer -- mc ls minio
+          #
+          # The syncer remains idle until synchronization is explicitly started.
+          command: ["/bin/sh", "-c"]
+          args: ["sleep infinity"]
+
+          # MinIO CLI uses MC_HOST_<alias> to configure an object storage endpoint.
+          # Credentials are provided only to the syncer container.
+          # minio-service resolves to host.docker.internal through ExternalName.
+          #
+          # The alias is minio, allowing commands such as mc ls minio
+          # without explicitly configuring an alias using mc alias set.
+          #
+          # ExternalName performs hostname resolution only. The destination
+          # port specified here (9000) remains unchanged during the connection.
+          # Docker's port mapping determines which external container receives it.
+          #
+          # Hardcoded root credentials are used only for local development.
+          # Production should use Kubernetes Secrets and restricted credentials.
+          env:
+            - name: MC_HOST_minio
+              value: "http://minioadmin:minioadmin@minio-service:9000"
+
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "256Mi"
+
+          volumeMounts:
+            # Downloaded files become immediately accessible to the runner
+            # because both containers mount the same workspace volume.
+            - name: workspace
+              mountPath: /app
+
+          # Hot Module Replacement (HMR):
+          # When the syncer updates source files in the shared workspace,
+          # Vite's file watcher detects the changes and generates HMR updates.
+          # The Node.js reverse proxy forwards these updates to the browser
+          # through a WebSocket connection.
+          #
+          # Vite provides HMR natively; a custom WebSocket server is unnecessary.
+          # Continuous synchronization and proxy forwarding are implemented separately.
+          #
+          # React Fast Refresh can preserve component state when compatible
+          # source changes are applied without requiring a full page reload.
+
+      # ------------------------------------------------------------------------
+      # Shared Volumes
+      # ------------------------------------------------------------------------
+
+      volumes:
+
+        # emptyDir provides a Pod-specific workspace shared by both containers.
+        # Containers have independent root filesystems but can access the
+        # same files through this mounted volume.
+        #
+        # The workspace survives individual container restarts but is deleted
+        # when the Pod is deleted. MinIO remains the persistent source of truth.
+        #
+        # Each Pod receives its own independent emptyDir volume, preventing
+        # different projects from sharing the same application workspace.
+        - name: workspace
+          emptyDir: {}
+
+        # hostPath mounts a directory from the Kubernetes node's filesystem.
+        # In Kind, the Kubernetes node itself is a Docker container, so
+        # /mnt/pnpm-store resides inside that node container rather than
+        # directly on the MacBook.
+        #
+        # Unlike emptyDir, hostPath survives Pod deletion and allows multiple
+        # Pods running on the same node to reuse cached package contents.
+        # The cache is node-specific and may be lost if the Kind node is deleted.
+        #
+        # Each project maintains its own node_modules and pnpm-lock.yaml.
+        # Different projects can use different versions of the same dependency.
+        #
+        # Since the workspace and store are separate mounted volumes,
+        # pnpm may fall back to copying instead of hard-linking package files.
+        # Cached packages still reduce repeated network downloads.
+        #
+        # Shared writable hostPath volumes require stronger isolation
+        # before executing untrusted applications in production.
+        #
+        # DirectoryOrCreate creates the directory on the Kubernetes node
+        # if it does not already exist.
+        - name: pnpm-store
+          hostPath:
+            path: /mnt/pnpm-store
+            type: DirectoryOrCreate
+
+# No Kubernetes Service is created for individual preview Pods.
+# Each Pod represents a different project rather than an interchangeable replica.
+# The reverse proxy resolves the corresponding Pod IP through Redis and
+# forwards HTTP and WebSocket traffic directly to the runner on port 5173.
+#
+# Containers within a Pod share the same network namespace and Pod IP,
+# but maintain independent root filesystems.
+#
+# Traffic sent to the Pod IP on port 5173 reaches the Vite process
+# listening on that port, regardless of which container hosts the process.

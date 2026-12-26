@@ -1,0 +1,160 @@
+# ------------------------------------------------------------------------------
+# MinIO ExternalName Service
+# ------------------------------------------------------------------------------
+
+# MinIO runs as an independently managed Docker container outside Kubernetes.
+# This decouples persistent project files from the Kind cluster's lifecycle,
+# provided MinIO uses a persistent Docker volume.
+#
+# ExternalName maps a Kubernetes DNS name to another hostname using a CNAME record.
+# Unlike ClusterIP, it does not allocate a virtual IP, select Pods, load balance
+# or forward traffic. It also does not perform port mapping.
+#
+# The destination port is specified by the client rather than the Service.
+# For example, the syncer container defines the MinIO endpoint as:
+#
+# http://minioadmin:minioadmin@minio-service:9000
+#
+# Kubernetes DNS resolves minio-service to host.docker.internal while retaining
+# the destination port specified by the client.
+#
+# Connection flow:
+# minio-service:9000
+#       -> host.docker.internal:9000
+#       -> prompt2app-minio:9000
+#
+# Docker's port mapping (9000:9000) determines which container receives
+# the request. Kubernetes does not need to know the external container's name.
+#
+# No container image is required because Kubernetes does not create, manage
+# or restart the external MinIO container. Docker manages its lifecycle.
+#
+# MinIO must be running with port 9000 published on the host.
+# host.docker.internal must be resolvable and reachable from inside Kind.
+#
+# Internal API endpoint: http://minio-service:9000
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: minio-service
+  namespace: prompt2app-dev-namespace
+spec:
+  type: ExternalName
+  externalName: host.docker.internal
+
+---
+
+# ------------------------------------------------------------------------------
+# Redis Deployment
+# ------------------------------------------------------------------------------
+
+# Redis acts as a shared routing registry between the Spring Boot deployment
+# service and the Node.js reverse proxy, mapping project IDs to preview Pods.
+#
+# Redis runs inside Kubernetes because routing information is temporary
+# and can be reconstructed from Kubernetes through reconciliation.
+# Persistent storage is therefore not configured for local development.
+#
+# A Deployment manages Pods through a ReplicaSet, maintaining the desired
+# replica count and replacing Pods when necessary.
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis-server
+  namespace: prompt2app-dev-namespace
+spec:
+# Increasing the Deployment replica count creates independent Redis instances.
+# Kubernetes does not automatically replicate application-level data.
+#
+# Redis supports a primary-replica architecture where the primary handles
+# writes and replicas asynchronously receive data and serve read requests.
+#
+# StatefulSets are generally preferred for distributed database deployments
+# because they provide stable Pod identities, predictable network addresses
+# and support for individual persistent volumes.
+#
+# StatefulSets do not automatically configure database replication or failover.
+# Redis Sentinel provides automatic primary discovery and failover,
+# while Redis Cluster supports horizontal scaling through sharding.
+#
+# Read replicas improve read capacity but may return stale data because
+# replication is asynchronous.
+  replicas: 1
+
+  # The selector must match the labels defined in the Pod template.
+  selector:
+    matchLabels:
+      app: redis
+
+  template:
+    metadata:
+      labels:
+        app: redis
+    spec:
+      containers:
+        - name: redis
+          image: redis:7-alpine
+
+          # Documents the container's listening port; does not expose
+          # the container externally or perform port mapping.
+          ports:
+            - containerPort: 6379
+
+          # Requests influence scheduling and resource allocation.
+          # CPU limits can cause throttling, while exceeding memory limits
+          # can result in OOM termination.
+          #
+          # 1000m = 1 CPU core; 1Mi = 1024 * 1024 bytes.
+          resources:
+            requests:
+              cpu: "50m"
+              memory: "64Mi"
+            limits:
+              cpu: "250m"
+              memory: "128Mi"
+
+---
+
+# ------------------------------------------------------------------------------
+# Redis ClusterIP Service
+# ------------------------------------------------------------------------------
+
+# ClusterIP provides a stable internal virtual IP and DNS name,
+# allowing clients to access Redis independently of Pod IP changes.
+#
+# Unlike ExternalName, ClusterIP forwards network traffic to eligible
+# backend Pods discovered through label selectors and EndpointSlices.
+#
+# Kubernetes Services select Pods, not individual containers.
+# Containers within a Pod share the same network namespace, so traffic
+# reaches whichever process is listening on the destination port.
+#
+# port: Port exposed by the Service.
+# targetPort: Destination port on the backend Pod.
+#
+# Unlike ExternalName, ClusterIP can map a Service port to a different
+# destination port on the backend Pod.
+#
+# Internal endpoint: redis://redis-service:6379
+#
+# Local access through port-forwarding:
+# kubectl port-forward svc/redis-service 6379:6379 -n prompt2app-dev-namespace
+#
+# ClusterIP does not provide authentication or network isolation.
+# Redis authentication and NetworkPolicies will be configured later.
+
+apiVersion: v1
+kind: Service
+metadata:
+  name: redis-service
+  namespace: prompt2app-dev-namespace
+spec:
+  type: ClusterIP
+  selector:
+    app: redis
+  ports:
+    - protocol: TCP
+      port: 6379
+      targetPort: 6379

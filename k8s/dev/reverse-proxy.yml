@@ -1,0 +1,86 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reverse-proxy
+  namespace: prompt2app-dev-namespace
+
+spec:
+  replicas: 1
+
+  # The selector identifies Pods managed by this Deployment through
+  # its ReplicaSet. It must match the labels defined in the Pod template.
+  selector:
+    matchLabels:
+      app: reverse-proxy
+
+  template:
+    metadata:
+      labels:
+        # Labels are custom key-value pairs assigned to Kubernetes resources.
+        # Every Pod created from this template receives app: reverse-proxy.
+        #
+        # Kubernetes uses label selectors to identify and group resources.
+        # Deployments use them for Pod management, while Services use them
+        # to identify the Pods to which traffic should be routed.
+        #
+        # app is a custom label key, not a mandatory Kubernetes keyword.
+        #
+        # Retrieve Pods matching this label using:
+        # kubectl get pods -l app=reverse-proxy
+        app: reverse-proxy
+
+    spec:
+      containers:
+        - name: reverse-proxy
+          image: preview-reverse-proxy:latest
+
+          # Use the locally built image loaded into the Kind cluster
+          # instead of attempting to pull it from a remote registry.
+          # If the image is unavailable locally, Kubernetes attempts to pull it.
+          imagePullPolicy: IfNotPresent
+
+          # Unlike the warm preview Pods, the reverse proxy starts
+          # immediately using the ENTRYPOINT and CMD defined in its image.
+          #
+          # Docker ENTRYPOINT defines the executable, while CMD provides
+          # its default arguments. If no ENTRYPOINT is defined, CMD can
+          # specify the executable itself.
+          #
+          # Example Dockerfile:
+          # ENTRYPOINT ["node"]
+          # CMD ["index.js"]
+          #
+          # Effective execution: node index.js
+          #
+          # In Docker:
+          # docker run my-image server.js
+          # Overrides CMD, not ENTRYPOINT, resulting in node server.js.
+          # The --entrypoint flag is required to override ENTRYPOINT.
+          #
+          # In Kubernetes:
+          # command overrides the image's ENTRYPOINT.
+          # args overrides the image's CMD.
+          #
+          # Example Kubernetes configuration:
+          # command: ["node"]
+          # args: ["server.js"]
+          #
+          # Unlike the positional command supplied to docker run,
+          # Kubernetes command overrides ENTRYPOINT rather than CMD.
+          #
+          # Both command and args are omitted here because we want to
+          # preserve the image's default startup behaviour:
+          # CMD ["node", "index.js"]
+          #
+          # The working directory and dependencies are already configured
+          # during the Docker image build.
+          #
+          # The Node.js HTTP server itself keeps the container running,
+          # so a placeholder process such as sleep infinity is unnecessary.
+
+          # Documents the reverse proxy's intended listening port.
+          # Like Docker's EXPOSE instruction, containerPort does not
+          # configure the application to listen on this port or expose
+          # it externally.
+          ports:
+            - containerPort: 80
