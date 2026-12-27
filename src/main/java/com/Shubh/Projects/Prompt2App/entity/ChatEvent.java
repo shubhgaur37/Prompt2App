@@ -40,11 +40,12 @@ public class ChatEvent {
     @Column(columnDefinition = "text")
     String content;
 
-    String filePath; // NULL unless FILE_EDIT
+    String filePath; // File being edited or identified in an error, when available.
 
     // Local estimate for the event body only. Never add it to provider usage.
     Integer tokensUsed;
 
+    // Can store a message phase, tool arguments or repair details such as attempt number.
     // PostgreSQL stores this as plain text, so it does not validate any JSON stored here.
     @Column(columnDefinition = "text")
     String metadata;

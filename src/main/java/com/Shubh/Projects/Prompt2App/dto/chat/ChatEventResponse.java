@@ -7,7 +7,7 @@ public record ChatEventResponse(
         ChatEventType type,
         Integer sequenceOrder,
         String content,
-        String filePath, // NULL unless FILE_EDIT
+        String filePath, // File being edited or identified in an error, when available.
         String metadata,
         Integer tokensUsed
 ) {
