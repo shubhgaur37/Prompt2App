@@ -51,9 +51,10 @@ public class ProjectFileServiceImpl implements ProjectFileService {
 
     @Override
     public FileContentResponse getFileContent(Long projectId, String path) {
+        String cleanPath = normalizePath(path);
         // Resolve the stored key within this active project before reading from MinIO.
         ProjectFile file = projectFileRepository
-                .findByProjectIdAndPathAndProjectDeletedAtIsNull(projectId, path)
+                .findByProjectIdAndPathAndProjectDeletedAtIsNull(projectId, cleanPath)
                 .orElseThrow(() -> new ResourceNotFoundException("Project file", path));
 
         try (InputStream stream = minioClient.getObject(GetObjectArgs.builder()
@@ -79,7 +80,7 @@ public class ProjectFileServiceImpl implements ProjectFileService {
         );
 
         // Both /src/App.tsx and src/App.tsx map to the same key, e.g. 101/src/App.tsx.
-        String cleanPath = path.startsWith("/") ? path.substring(1) : path;
+        String cleanPath = normalizePath(path);
         String objectKey = projectId + "/" + cleanPath;
 
         try {
@@ -133,5 +134,11 @@ public class ProjectFileServiceImpl implements ProjectFileService {
         if (path.endsWith(".css")) return "text/css";
 
         return "text/plain";
+    }
+
+    private String normalizePath(String path) {
+        return path.startsWith("/")
+                ? path.substring(1)
+                : path;
     }
 }
