@@ -28,7 +28,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
 
-import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.PROJECTS;
+import static com.Shubh.Projects.Prompt2App.config.StorageConfig.PROJECTS;
 
 @Service
 @RequiredArgsConstructor

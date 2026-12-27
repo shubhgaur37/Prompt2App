@@ -29,7 +29,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.time.Instant;
 import java.util.List;
 
-import static com.Shubh.Projects.Prompt2App.config.MinioBucketConfig.*;
+import static com.Shubh.Projects.Prompt2App.config.StorageConfig.*;
 
 @Service
 @RequiredArgsConstructor
