@@ -26,13 +26,7 @@ public class CodeGenerationTools {
     ProjectFileService projectFileService;
     Long projectId;
 
-    /**
-     * Circuit Breaking Yet to implement to prevent hallucination of LLM
-     */
-    // TODO: Limit tool calls and file reads per generation to prevent excessive token usage and repeated calls caused by LLM hallucinations.[Later]
-
-    // Keep projectId out of the tool parameters. The model could supply another project's ID
-    // and read files outside the project authorized for this request. Use the constructor ID instead.
+    // TODO: Limit tool calls and file reads per generation to bound repeated reads and token usage.
     @Tool(name = "Read_Files", description = """
             Read Files retrieves the contents of existing project files.
             Use each file's exact project-relative path as shown in the file tree.
@@ -50,21 +44,22 @@ public class CodeGenerationTools {
         int missing = 0;
 
         for (String path : paths) {
-            String cleanPath = path.startsWith("/") ? path.substring(1) : path;
             try {
-                FileContentResponse file = projectFileService.getFileContent(projectId, cleanPath);
+                // The file service handles the leading slash for both HTTP and tool requests.
+                FileContentResponse file = projectFileService.getFileContent(projectId, path);
                 result.add("""
                         -----START OF FILE: %s\n-----
                         %s
                         \n-----END OF FILE: %s-----
                         """.formatted(file.path(), file.content(), file.path()));
             } catch (ResourceNotFoundException e) {
-                // Without this per-file catch, one missing path would abort the batch
-                // before the model receives earlier results or the remaining files are read.
+                // Keep one result per requested path and continue reading the rest of the batch.
                 missing++;
-                log.warn("Read_Files missing file | projectId={} path={}", projectId,
-                        cleanPath.replace('\n', '_').replace('\r', '_'));
-                result.add("File not found: " + cleanPath);
+                // A model-supplied CR or LF could make one warning look like multiple log entries.
+                // Sanitize only the log value so the model can identify the exact path it requested.
+                String logPath = path.replace('\r', '_').replace('\n', '_');
+                log.warn("Read_Files missing file | projectId={} path={}", projectId, logPath);
+                result.add("File not found: " + path);
             }
         }
 
