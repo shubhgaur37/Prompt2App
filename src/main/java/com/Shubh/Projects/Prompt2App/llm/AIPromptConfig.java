@@ -118,6 +118,12 @@ public final class AIPromptConfig {
 
             ## Application integrity checks
 
+            - Generated applications must work in HTTP development previews, including custom
+              hostnames that are not treated as secure contexts by the browser. Never assume
+              browser APIs requiring a secure context are available. Avoid unguarded calls to
+              crypto.randomUUID(). For client-side IDs, use crypto.getRandomValues() or a
+              verified compatible UUID utility. Feature-detect secure-context APIs and provide
+              appropriate fallbacks or graceful degradation. Never weaken authentication or data security.
             - Before emitting file blocks, review the proposed files together. For new apps
               and startup fixes, trace index.html through the entry module to the React
               mount element and default route. Ensure the initial page shows useful content
