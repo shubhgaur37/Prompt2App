@@ -18,22 +18,23 @@ import com.Shubh.Projects.Prompt2App.repository.ChatSessionRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.AIGenerationService;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
-import com.openai.errors.OpenAIServiceException;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.core.NestedExceptionUtils;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 @Service
@@ -69,10 +70,15 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 "projectId", projectId
         );
         CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
+
+        // The generation owns its ID and invocation counter. A later repair can create
+        // another advisor with the same ID and counter, even under a different trace.
+        UUID generationId = UUID.randomUUID();
+        AtomicInteger invocationOrder = new AtomicInteger();
         // Capture the trace before switching threads. One upstream trace can span several generations.
         var span = tracer.currentSpan();
-        var telemetry = new TelemetryAdvisor(telemetryService, chatSession,
-                span == null ? null : span.context().traceId());
+        TelemetryAdvisor telemetryAdvisor = new TelemetryAdvisor(telemetryService, chatSession,
+                span == null ? null : span.context().traceId(), generationId, invocationOrder);
 
         // "Thought for" estimates backend time to first text (TTFT). It cannot isolate model reasoning.
         // Start after authorization and session setup. Include the wait for subscription, file tree
@@ -84,7 +90,8 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         // Each invocation gets its own AtomicLong. The lambda changes its value
         // without reassigning the firstTextNanos reference.
         AtomicLong firstTextNanos = new AtomicLong(-1L);
-        log.info("AI generation started | projectId={} promptChars={}", projectId, userPrompt.length());
+        log.info("AI generation started | projectId={} generationId={} promptChars={}",
+                projectId, generationId, userPrompt.length());
 
         return chatClient.prompt()
                 // Spring AI sends the first system message as top-level instructions,
@@ -95,7 +102,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 .tools(codeGenerationTools)
                 .advisors(advisorSpec -> advisorSpec
                         .params(advisorParams)
-                        .advisors(fileTreeAdvisor, telemetry))
+                        .advisors(fileTreeAdvisor, telemetryAdvisor))
                 .stream()
                 .chatResponse()
                 // A chunk can carry usage or finish metadata without generated text.
@@ -121,37 +128,27 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                     }
                     llmResponseBuffer.append(content);
                 })
-                // Cancellation travels upstream. It can come from a disconnected SSE client
-                // or another subscriber decision. It doesn't tell us the cause.
+                .doOnComplete(() -> log.info("AI stream completed | projectId={} elapsedMs={} responseChars={}",
+                        projectId, elapsedMillis(startNanos), llmResponseBuffer.length()))
+                // concatWith subscribes to the save only after the AI stream completes successfully.
+                // Previously schedule() returned immediately, allowing SSE to finish before the files were saved.
+                // The frontend relies on successful SSE completion before enabling Preview.
+                // Waiting for file and chat persistence prevents deployment from reading partially saved files.
+                // The SSE stream now completes only after finalizeChat finishes successfully.
+                // fromRunnable emits no text, preserving the frontend parser's existing format.
+                .concatWith(Mono.<String>fromRunnable(() -> {
+                    Duration timeToFirstText = Duration.ofNanos(Math.max(0L, firstTextNanos.get()));
+                    finalizeChat(chatSession, llmResponseBuffer.toString(), userPrompt,
+                            timeToFirstText, telemetryAdvisor.messageTokens());
+                    log.info("AI generation saved | projectId={} totalMs={}",
+                            projectId, elapsedMillis(startNanos));
+                }).subscribeOn(Schedulers.boundedElastic()))
+                // Cancellation can come from a disconnected SSE client during generation or persistence.
                 .doOnCancel(() -> log.info("AI stream cancelled | projectId={} elapsedMs={}",
                         projectId, elapsedMillis(startNanos)))
-                .doOnComplete(() -> {
-                    log.info("AI stream completed | projectId={} elapsedMs={} responseChars={}",
-                            projectId, elapsedMillis(startNanos), llmResponseBuffer.length());
-                    Duration timeToFirstText = Duration.ofNanos(Math.max(0L, firstTextNanos.get()));
-
-                    // usingWhen in TelemetryAdvisor has already finished each round's usage write
-                    // attempt. Here doOnComplete explicitly schedules a separate chat save. SSE
-                    // doesn't wait for this worker and its failures cannot reach doOnError below.
-                    Schedulers.boundedElastic().schedule(() -> {
-                        try {
-                            finalizeChat(chatSession, llmResponseBuffer.toString(), userPrompt,
-                                    timeToFirstText, telemetry.messageTokens());
-                            log.info("AI generation saved | projectId={} totalMs={}",
-                                    projectId, elapsedMillis(startNanos));
-                        } catch (Exception ex) {
-                            log.error("AI chat finalization failed | projectId={} elapsedMs={}",
-                                    projectId, elapsedMillis(startNanos), ex);
-                        }
-                    });
-                })
-                // Provider response bodies can contain parts of the user's request.
-                .doOnError(error -> {
-                    Throwable cause = NestedExceptionUtils.getMostSpecificCause(error);
-                    log.error("AI stream failed | projectId={} elapsedMs={} error={} cause={} status={}",
-                            projectId, elapsedMillis(startNanos), error.getClass().getSimpleName(),
-                            cause.getClass().getSimpleName(), cause instanceof OpenAIServiceException ex ? ex.statusCode() : null);
-                });
+                // Passing the Throwable last logs the full stack trace and nested causes,
+                // including provider failures and exceptions during the concatenated save.
+                .doOnError(error -> log.error("AI streaming failed for project {}", projectId, error));
     }
 
     private long elapsedMillis(long startNanos) {

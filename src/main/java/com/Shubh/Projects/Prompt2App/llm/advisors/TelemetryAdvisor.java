@@ -17,22 +17,23 @@ import java.time.Instant;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
-// One advisor per generation. Tool rounds share the ID and counter, never another user's session.
+// One advisor per generation attempt. Tool rounds and later repairs share the generation ID and counter.
 @RequiredArgsConstructor
 public class TelemetryAdvisor implements StreamAdvisor {
-    private final TelemetryService telemetry;
-    private final ChatSession session;
+    private final TelemetryService telemetryService;
+    private final ChatSession chatSession;
     private final String traceId;
-    private final UUID generationId = UUID.randomUUID();
-    private final AtomicInteger calls = new AtomicInteger();
-    private MessageTokens totalTokens = new MessageTokens(0, 0);
+    private final UUID generationId;
+    private final AtomicInteger invocationOrder;
+    private MessageTokens totalTokens;
 
     public record MessageTokens(Integer input, Integer output) {}
 
     // AIGenerationServiceImpl reads this snapshot on its background chat-save worker.
-    // completed() already added each round, so finalizeChat needs no SUM query on usage_logs.
+    // completed() already added this attempt's rounds, so finalizeChat needs no SUM query.
+    // A new repair advisor starts with fresh totals for its own messages.
     public synchronized MessageTokens messageTokens() {
-        return calls.get() == 0 ? new MessageTokens(null, null) : totalTokens;
+        return totalTokens == null ? new MessageTokens(null, null) : totalTokens;
     }
 
     @Override
@@ -48,31 +49,35 @@ public class TelemetryAdvisor implements StreamAdvisor {
 
     @Override
     public Flux<ChatClientResponse> adviseStream(ChatClientRequest request, StreamAdvisorChain chain) {
-        // doOnComplete(() -> telemetry.record(usage)) would discard the lazy Mono without
+        // doOnComplete(() -> telemetryService.record(usage)) would discard the lazy Mono without
         // subscribing. usingWhen subscribes to one cleanup publisher and waits for it before
         // forwarding completion or error. Cancellation triggers cleanup without a downstream signal.
         return Flux.usingWhen(
                 // 1. resourceSupplier: create one builder when this model round is subscribed to.
-                Mono.fromSupplier(() -> UsageLog.builder().chatSession(session).generationId(generationId)
-                        .traceId(traceId).invocationOrder(calls.incrementAndGet()).createdAt(Instant.now())),
+                Mono.fromSupplier(() -> UsageLog.builder().chatSession(chatSession).generationId(generationId)
+                        .traceId(traceId).invocationOrder(invocationOrder.incrementAndGet()).createdAt(Instant.now())),
                 // 2. resourceClosure: start the model stream and observe each chunk as it arrives.
                 usageLogBuilder -> chain.nextStream(request).doOnNext(chunk -> capture(usageLogBuilder, chunk)),
                 // 3. asyncComplete: on normal completion, add this round to the totals and save it.
                 usageLogBuilder -> completed(usageLogBuilder.status(UsageLog.Status.COMPLETED).build()),
                 // 4. asyncError: on stream failure, save any usage received before the error.
-                (usageLogBuilder, error) -> telemetry.record(usageLogBuilder.status(UsageLog.Status.FAILED).build()),
+                (usageLogBuilder, error) -> telemetryService.record(usageLogBuilder.status(UsageLog.Status.FAILED).build()),
                 // 5. asyncCancel: e.g. the SSE client disconnects and cancellation reaches this round.
-                usageLogBuilder -> telemetry.record(usageLogBuilder.status(UsageLog.Status.CANCELLED).build()));
+                usageLogBuilder -> telemetryService.record(usageLogBuilder.status(UsageLog.Status.CANCELLED).build()));
     }
 
-    // Both synchronized methods lock this generation's advisor. The read-modify-write is atomic
-    // and messageTokens() sees the update across threads. Other generations have their own locks.
+    // Both synchronized methods lock this attempt's advisor. The read-modify-write is atomic
+    // and messageTokens() sees the update across threads. Other advisors have their own locks.
     // The lock is released when this method returns the Mono, before the asynchronous JPA write.
     private synchronized Mono<Void> completed(UsageLog call) {
         // Count the final snapshot once per tool round, before the outer stream finishes.
-        totalTokens = new MessageTokens(add(totalTokens.input(), call.getPromptTokens()),
-                add(totalTokens.output(), call.getCompletionTokens()));
-        return telemetry.record(call);
+        if (totalTokens == null) {
+            totalTokens = new MessageTokens(call.getPromptTokens(), call.getCompletionTokens());
+        } else {
+            totalTokens = new MessageTokens(add(totalTokens.input(), call.getPromptTokens()),
+                    add(totalTokens.output(), call.getCompletionTokens()));
+        }
+        return telemetryService.record(call);
     }
 
     private Integer add(Integer previous, Integer current) {

@@ -22,6 +22,7 @@ import reactor.core.publisher.Mono;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Supplier;
@@ -30,22 +31,30 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class TelemetryAdvisorTest {
     private final List<UsageLog> rows = new CopyOnWriteArrayList<>();
-    private final TelemetryService telemetry = new TelemetryService(null) {
+    private final TelemetryService telemetryService = new TelemetryService(null) {
         @Override public Mono<Void> record(UsageLog row) {
             return Mono.fromRunnable(() -> rows.add(row));
         }
     };
 
-    private final TelemetryAdvisor advisor = new TelemetryAdvisor(telemetry, new ChatSession(), "trace-1");
+    private final ChatSession chatSession = new ChatSession();
+    private final UUID generationId = UUID.randomUUID();
+    private final AtomicInteger invocationOrder = new AtomicInteger();
+    private final TelemetryAdvisor telemetryAdvisor = new TelemetryAdvisor(telemetryService, chatSession, "trace-1",
+            generationId, invocationOrder);
 
     private ChatClient.ChatClientRequestSpec request(Supplier<Flux<ChatResponse>> responses) {
+        return request(telemetryAdvisor, responses);
+    }
+
+    private ChatClient.ChatClientRequestSpec request(TelemetryAdvisor telemetryAdvisor, Supplier<Flux<ChatResponse>> responses) {
         ChatModel model = new ChatModel() {
             public ChatResponse call(Prompt prompt) { throw new UnsupportedOperationException(); }
             public ChatOptions getOptions() { return ToolCallingChatOptions.builder().build(); }
             public Flux<ChatResponse> stream(Prompt prompt) { return responses.get(); }
         };
         return ChatClient.create(model).prompt().user("Read the file")
-                .advisors(advisor);
+                .advisors(telemetryAdvisor);
     }
 
     public static class Tools {
@@ -75,14 +84,32 @@ class TelemetryAdvisorTest {
         assertEquals(List.of(105, 205), rows.stream().map(UsageLog::getTotalTokens).toList());
         assertEquals(90L, rows.getLast().getCachedTokens());
         assertEquals("trace-1", rows.getLast().getTraceId());
-        assertEquals(new TelemetryAdvisor.MessageTokens(300, 10), advisor.messageTokens());
+        assertEquals(new TelemetryAdvisor.MessageTokens(300, 10), telemetryAdvisor.messageTokens());
+    }
+
+    @Test
+    void repairKeepsGenerationAndInvocationOrderAcrossTraces() {
+        request(() -> Flux.just(usage(100, 0L)))
+                .stream().chatResponse().blockLast(Duration.ofSeconds(5));
+
+        TelemetryAdvisor repairTelemetryAdvisor = new TelemetryAdvisor(telemetryService, chatSession, "trace-2",
+                generationId, invocationOrder);
+        assertEquals(new TelemetryAdvisor.MessageTokens(null, null), repairTelemetryAdvisor.messageTokens());
+        request(repairTelemetryAdvisor, () -> Flux.just(usage(200, 90L)))
+                .stream().chatResponse().blockLast(Duration.ofSeconds(5));
+
+        assertEquals(List.of(generationId, generationId), rows.stream().map(UsageLog::getGenerationId).toList());
+        assertEquals(List.of(1, 2), rows.stream().map(UsageLog::getInvocationOrder).toList());
+        assertEquals(List.of("trace-1", "trace-2"), rows.stream().map(UsageLog::getTraceId).toList());
+        assertEquals(new TelemetryAdvisor.MessageTokens(100, 5), telemetryAdvisor.messageTokens());
+        assertEquals(new TelemetryAdvisor.MessageTokens(200, 5), repairTelemetryAdvisor.messageTokens());
     }
 
     @Test
     void missingUsageIsNotRecordedAsZeroOnMessages() {
         var text = new ChatResponse(List.of(new Generation(new AssistantMessage("Done"))));
         request(() -> Flux.just(text)).stream().chatResponse().blockLast(Duration.ofSeconds(5));
-        assertEquals(new TelemetryAdvisor.MessageTokens(null, null), advisor.messageTokens());
+        assertEquals(new TelemetryAdvisor.MessageTokens(null, null), telemetryAdvisor.messageTokens());
     }
 
     @Test
