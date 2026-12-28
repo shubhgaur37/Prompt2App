@@ -17,14 +17,14 @@ import java.time.ZoneOffset;
 public class TelemetryService {
     private final UsageLogRepository usageLogRepository;
 
-    public Mono<Void> record(UsageLog usage) {
+    public Mono<Void> record(UsageLog usageLog) {
         // JPA blocks. Complete the write off the streaming thread without retrying a paid model call.
-        return Mono.fromRunnable(() -> usageLogRepository.save(usage))
+        return Mono.fromRunnable(() -> usageLogRepository.save(usageLog))
                 .subscribeOn(Schedulers.boundedElastic())
                 .doOnError(error -> log.error("Usage write failed | generation={} call={}",
-                        usage.getGenerationId(), usage.getInvocationOrder(), error))
-                .onErrorComplete()
-                .then();
+                        usageLog.getGenerationId(), usageLog.getInvocationOrder(), error))
+                .onErrorComplete() // Convert the logged telemetry error into completion so generation continues.
+                .then(); // Wait for the operation and expose only its completion as Mono<Void>.
     }
 
     public UsageLogRepository.Totals today(Long userId, Long projectId) {

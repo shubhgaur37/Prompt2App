@@ -25,6 +25,7 @@ public class TelemetryAdvisor implements StreamAdvisor {
     private final String traceId;
     private final UUID generationId;
     private final AtomicInteger invocationOrder;
+
     private MessageTokens totalTokens;
 
     public record MessageTokens(Integer input, Integer output) {}
@@ -69,15 +70,15 @@ public class TelemetryAdvisor implements StreamAdvisor {
     // Both synchronized methods lock this attempt's advisor. The read-modify-write is atomic
     // and messageTokens() sees the update across threads. Other advisors have their own locks.
     // The lock is released when this method returns the Mono, before the asynchronous JPA write.
-    private synchronized Mono<Void> completed(UsageLog call) {
+    private synchronized Mono<Void> completed(UsageLog usageLogPerCall) {
         // Count the final snapshot once per tool round, before the outer stream finishes.
         if (totalTokens == null) {
-            totalTokens = new MessageTokens(call.getPromptTokens(), call.getCompletionTokens());
+            totalTokens = new MessageTokens(usageLogPerCall.getPromptTokens(), usageLogPerCall.getCompletionTokens());
         } else {
-            totalTokens = new MessageTokens(add(totalTokens.input(), call.getPromptTokens()),
-                    add(totalTokens.output(), call.getCompletionTokens()));
+            totalTokens = new MessageTokens(add(totalTokens.input(), usageLogPerCall.getPromptTokens()),
+                    add(totalTokens.output(), usageLogPerCall.getCompletionTokens()));
         }
-        return telemetryService.record(call);
+        return telemetryService.record(usageLogPerCall);
     }
 
     private Integer add(Integer previous, Integer current) {
@@ -91,9 +92,14 @@ public class TelemetryAdvisor implements StreamAdvisor {
         if (metadata.getModel() != null && !metadata.getModel().isBlank()) usageLogBuilder.model(metadata.getModel());
         if (metadata.getId() != null && !metadata.getId().isBlank()) usageLogBuilder.responseId(metadata.getId());
 
-        // A final metadata-only chunk can contain the entire call's usage. Never sum snapshots.
+        // With the OpenAI Responses API, Spring AI attaches the usage totals to the final chunk
+        // of each model call. Other providers may report usage in intermediate chunks too.
+        // Skip chunks without usage so they cannot overwrite a previously received value.
         var usage = metadata.getUsage();
         if (usage == null || usage instanceof EmptyUsage) return;
+
+        // Keep the latest usage snapshot for this call. If snapshots report 100, 200 and 300
+        // tokens, the total is 300. Summing them would count the same tokens multiple times.
         usageLogBuilder.promptTokens(usage.getPromptTokens()).completionTokens(usage.getCompletionTokens())
                 .totalTokens(usage.getTotalTokens()).cachedTokens(usage.getCacheReadInputTokens())
                 .cacheWriteTokens(usage.getCacheWriteInputTokens());
