@@ -1087,9 +1087,9 @@ We first generated a UUID and passed it through the advisor context, tool constr
 | --- | --- |
 | Trace ID | Which log lines belong to the same request flow, even across threads? |
 | Span ID | Which individual operation within that trace produced this log? Several lines can share one span. |
-| Generation ID | Which saved generation should the app show, retry or resume across separate HTTP requests? |
+| Generation ID | Which model calls and automatic repair attempts belong to the same generation? |
 
-At this stage, searching by trace ID was sufficient for debugging one generation request. In [phase 16](#phase-16), we restored a generation ID for grouping token usage and preparing for repairs across separate requests. A retry can start a new trace while referring to the same generation. Always check the user's permission before looking up that generation.
+At this stage, searching by trace ID was sufficient for debugging one generation request. In [phase 16](#phase-16), we restored a generation ID for grouping token usage. We initially considered reusing it across requests. With the automatic build repair in [phase 23](#phase-23), one generation ID covers the original chat request and its internal repairs. A user-triggered runtime fix starts a new generation.
 
 ### What happens when the thread changes?
 
@@ -1249,25 +1249,24 @@ We have three IDs in `usage_logs`.
 
 | ID | Purpose |
 | --- | --- |
-| `generationId` | Groups calls belonging to the same application generation and its eventual repairs |
+| `generationId` | Groups model calls belonging to one user-initiated generation, including its automatic build repairs |
 | `traceId` | Finds logs from a particular request and its operation spans |
 | `responseId` | Identifies the provider's particular model response |
 
 The same generation and trace IDs appeared in several rows when we inspected the database. That was expected. `new AtomicInteger()` starts at zero, and the advisor calls `incrementAndGet()` when each model round starts. This gives the first row invocation order 1, the next row 2, and so on. Each row also has its own provider response ID when reported.
 
-Originally `TelemetryAdvisor` created its own generation ID and invocation counter. In `bc1c5e0`, `AIGenerationServiceImpl` began creating both and passing them to the advisor. A future repair advisor can reuse the ID and counter while receiving a different trace ID. Its token totals start fresh for that repair attempt.
+Originally `TelemetryAdvisor` created its own generation ID and invocation counter. In `bc1c5e0`, `AIGenerationServiceImpl` began creating both and passing them to the advisor. An automatic repair creates a fresh telemetry advisor with its own token totals and reuses the generation ID and counter.
 
 ```mermaid
 flowchart TD
-    G[Generation ID G1] --> T1[Trace A: initial chat request]
-    G --> T2[Trace B: later repair request]
-    T1 --> C1[Model call 1: read tools]
-    T1 --> C2[Model call 2: generate code]
-    T2 --> C3[Model call 3: repair code]
-    T2 --> C4[Model call 4: further edit]
+    G[Generation G1: Create app] --> C1[Model call 1: request file reads]
+    G --> C2[Model call 2: generate code]
+    G --> C3[Model call 3: automatic build repair]
+    H[Generation G2: Fix runtime error] --> C4[Model call 1: fix runtime code]
+    H --> C5[Model call 2: automatic build repair if needed]
 ```
 
-The diagram shows the intended grouping across separate requests. The counter is currently an `AtomicInteger` in memory. The automatic build repair in [phase 23](#phase-23) happens within the original HTTP request and can reuse that same object. A separate runtime repair request cannot recover the counter. Persistent generation state, an authorized generation ID from the frontend and a safe way to allocate the next invocation number remain necessary for repairs across requests. For evaluation, the stable generation ID lets us sum initial generation and subsequent repair tokens to calculate tokens consumed until a successful deployment.
+For research, the generation ID lets us group token usage across multiple model calls and calculate how many tokens were needed to reach a successful build, including automatic repair. We can also measure cache reuse and the number of model invocations for each generation. The trace ID helps us find the related HTTP request and its logs. The invocation counter is an `AtomicInteger` shared within the generation. A new user request gets a fresh generation ID and counter, even when the chat session is the same. See [phase 23](#phase-23) for how these values are reused during automatic repair.
 
 The unique constraint on `(generation_id, invocation_order)` helps prevent two usage rows being recorded with the same position. Advisor context is a Java map passed along the advisor chain. It can carry identifiers for server-side work. The model only receives context that our code adds to its messages or tool results.
 
@@ -2142,7 +2141,7 @@ For example, if the preview reports missing imports A and B, then A again, the p
 
 The box is limited to 420px or 60% of the preview height, whichever is smaller. The middle list scrolls while the header and **Fix issues** button remain visible. The button sends the collected errors in one AI request, including their messages, available source locations, stack traces and repeat counts. This reduces repeated LLM requests and helps the model analyze related errors together. The list is cleared on refresh, dismissal or when the repair request is accepted. Viewers can inspect the errors, while owners and editors can request fixes when chat generation is idle.
 
-The button currently starts a normal chat request with a new generation ID. Reusing the original generation ID across repairs is [pending](#what-does-the-generation-id-achieve).
+The button starts a normal chat request with a new generation ID. Any automatic build repairs triggered by that request share its new ID. See [phase 23](#phase-23) for the flow.
 
 ### Two problems we faced while testing
 
@@ -2241,37 +2240,285 @@ The user tested the countdown application's active preview and confirmed the dep
 
 We want to show a preview as soon as the generated files have been saved and verified. The same SSE connection now includes the first model attempt, saving the files and chat, building the project, and one automatic repair attempt if needed. A conversational answer without file edits finishes without deploying a project.
 
-```mermaid
-sequenceDiagram
-    participant U as Frontend
-    participant A as AIGenerationService
-    participant M as Model and advisors
-    participant DB as PostgreSQL and MinIO
-    participant R as BuildErrorResolverService
-    participant K as KubernetesDeploymentService
-    U->>A: One chat request
-    A->>M: Generate files
-    M-->>A: Generated text chunks
-    A-->>U: Stream text
-    A->>DB: Save files and commit chat turn
-    A->>R: Build after persistence
-    R->>K: Sync, install if needed, verify and deploy
-    alt Repairable build failure
-        K-->>R: Command error and diagnostics
-        R-->>A: BuildResult with error
-        A->>DB: Append BUILD_ERROR and REPAIR events
-        A->>M: New model request with build error context
-        M-->>A: Corrected code
-        A-->>U: Stream repair text
-        A->>DB: Save changes and append to the original assistant
-        A->>R: Build again
-        R->>K: Redeploy
-    end
-    R-->>A: Preview URL or terminal build failure
-    A-->>U: Final result tag, then complete SSE
+### Understanding the complete generation flow
+
+The reactive implementation follows this pseudocode.
+
+```text
+Create GenerationContext
+
+Generate response using LLM
+Wait for all model calls and telemetry to complete
+
+Emit SAVING
+Save project files and chat
+
+If no file edits:
+    Emit build-failed if this was a repair attempt
+    Complete stream
+
+Emit BUILDING
+Deploy application
+
+If deployment successful:
+    Emit preview URL
+    Complete stream
+
+Otherwise:
+    If automatic repair is allowed:
+        Save BUILD_ERROR and REPAIR events
+        Emit error and repair events, then REPAIRING
+        Repeat generation and deployment using the same GenerationContext
+    Otherwise:
+        Save BUILD_ERROR event
+        Emit error and build-failed events
+        Complete stream
 ```
 
-The chat and generated files are saved before we build. Their database transactions have already committed when Kubernetes reports an error, so a compiler failure leaves the original chat events available. We append the diagnostic and repair events in another transaction, using the same assistant message ID and continuing its event sequence. We also reuse the generation ID and invocation counter. Each individual attempt has its own telemetry advisor, and the repair's token counts are added to the saved turn. A user-triggered runtime **Fix issues** request remains a new generation because it occurs after the build workflow has finished.
+**What happens concurrently?** The frontend renders incoming chunks while the model continues generating. Independent user requests can run concurrently. Once started, the MinIO watcher and Vite run as background processes. Moving a blocking operation to `boundedElastic` frees the streaming thread while that operation executes.
+
+**What waits before moving to the next stage?** Within one generation, the pipeline preserves the following order.
+
+| Operation to complete | Next operation |
+| --- | --- |
+| Each model round and its telemetry write attempt | Next tool round or generation finalization |
+| Full LLM response | Parse and save files and chat |
+| File and chat persistence | Kubernetes deployment |
+| Dependency installation, if needed | TypeScript and build verification |
+| Build verification and Vite readiness | Return preview URL |
+| Build error and repair event persistence | Automatic repair generation |
+| Repair generation | Save corrected files and build again |
+| Successful deployment or terminal failure | Complete SSE |
+
+The following sequence diagrams show how these stages behave for different request outcomes. See [the explanation of `concatWith()` and `defer()`](#why-do-we-use-both-concatwith-and-defer) for how Reactor enforces the order.
+
+### Flow 1 — Conversation without code changes
+
+For example, the user asks us to explain React hooks. The LLM responds with a `MESSAGE` event with phase `completed`. `finalizeChat()` returns `false` because there are no file edits.
+
+```mermaid
+sequenceDiagram
+    participant F as Frontend
+    participant A as AI Service
+    participant L as LLM
+    participant D as PostgreSQL
+    F->>A: Send user prompt
+    A->>L: Generate response
+    L-->>A: Explanation
+    A-->>F: Stream explanation
+    A-->>F: SAVING
+    A->>D: Save chat messages and events
+    Note over A: hasFileEdits = false
+    A-->>F: Complete SSE
+```
+
+### Flow 2 — Successful build
+
+When `finalizeChat()` finds file edits, it saves the files and chat and returns `true`. `BuildErrorResolverService` then invokes the Kubernetes deployment service, which syncs the files, installs dependencies if needed, checks the build and starts or reuses the preview. Its `BuildResult` contains the URL when deployment succeeds.
+
+```mermaid
+sequenceDiagram
+    participant F as Frontend
+    participant A as AI Service
+    participant L as LLM
+    participant D as PostgreSQL and MinIO
+    participant K as Deployment Service
+    F->>A: Create an application
+    A->>L: Generate code
+    L-->>A: Generated code
+    A-->>F: Stream generated response
+    A-->>F: SAVING
+    A->>D: Save files and chat messages
+    A-->>F: BUILDING
+    A->>K: Deploy application
+    K-->>A: Successful deployment
+    A-->>F: Preview URL
+    A-->>F: Complete SSE
+```
+
+The backend emits the preview URL through the stream. The frontend captures it and loads the preview after confirming the saved chat turn. The URL is a stream event and is not stored in `chat_events`.
+
+### Flow 3 — Automatic repair succeeds
+
+```mermaid
+sequenceDiagram
+    participant F as Frontend
+    participant A as AI Service
+    participant L as LLM
+    participant D as PostgreSQL and MinIO
+    participant K as Deployment Service
+    F->>A: Send user prompt
+    A->>L: Generate code
+    L-->>A: Generated code
+    A-->>F: Stream generated response
+    A-->>F: SAVING
+    A->>D: Save files and chat messages
+    A-->>F: BUILDING
+    A->>K: Deploy application
+    K-->>A: Build error
+    A->>D: Append BUILD_ERROR and REPAIR events
+    A-->>F: Emit error and repair events
+    A-->>F: REPAIRING
+    A->>L: Generate repair with same GenerationContext
+    L-->>A: Corrected code
+    A-->>F: Stream corrected response
+    A-->>F: SAVING
+    A->>D: Save corrected files and append chat events
+    A-->>F: BUILDING
+    A->>K: Deploy again
+    K-->>A: Success
+    A-->>F: Preview URL
+    A-->>F: Complete SSE
+```
+
+The original chat and generated files have already been saved before deployment begins. A failed build leaves the saved messages available. `handleBuildResult()` saves a `BUILD_ERROR` after every failed deployment and adds a `REPAIR` event when the error is repairable and an attempt is available. It passes the deployment error to `generateAttempt()` through the advisor context for the next model request.
+
+There are two operations during repair:
+
+| Method | Responsibility |
+| --- | --- |
+| `finalizeChat()` | Save the corrected files in MinIO and their metadata in PostgreSQL, then persist chat events |
+| `appendEvents()` | Save additional events under the existing assistant message and update the original user and assistant token counts |
+
+When saving build errors and repair notices, `appendEvents()` receives zero input and output tokens because the backend created those events. When the LLM generates a correction, the new attempt's reported token counts are added to the original turn.
+
+### Flow 4 — Repair limit exhausted
+
+```mermaid
+sequenceDiagram
+    participant F as Frontend
+    participant A as AI Service
+    participant D as PostgreSQL
+    participant K as Deployment Service
+    A-->>F: BUILDING
+    A->>K: Deploy repaired application
+    K-->>A: Build error
+    Note over A: repairAttempt = 1, MAX_REPAIR_ATTEMPTS = 1
+    A->>D: Append BUILD_ERROR to existing assistant
+    A-->>F: Emit error event
+    A-->>F: Emit build-failed event
+    A-->>F: Complete SSE
+```
+
+Both the initial deployment failure and the final failure are saved as `BUILD_ERROR` events. The last diagnostic remains in the chat history so we can inspect it later. A non-repairable deployment failure follows the same terminal path immediately. If the repair generates no file edits or the repair LLM request itself fails, we emit `build-failed` without another deployment. The original build error remains saved.
+
+### Flow 5 — Runtime error repair
+
+```mermaid
+sequenceDiagram
+    participant P as Browser preview
+    participant F as Frontend
+    participant A as AI Service
+    P-->>F: Report runtime error
+    F->>F: Display error
+    Note over F: User clicks Fix issues
+    F->>A: New chat request with runtime diagnostics
+    A->>A: Create new GenerationContext and generation ID
+    A-->>F: Normal generation and build flow
+```
+
+Runtime errors are handled after the application is running. The runtime fix creates its own user and assistant messages. It can trigger automatic build repair as part of the new request. The user's chat session remains the same.
+
+### How is GenerationContext reused?
+
+We create one `GenerationContext` in `streamResponse()` for each user-initiated generation. The original generation starts at repair attempt zero.
+
+```java
+generateAttempt(context, null, 0);
+```
+
+When deployment reports a repairable error, we call the same method again with the existing context.
+
+```java
+generateAttempt(context, deploymentError, repairAttempt + 1);
+```
+
+| Field | Original generation | Automatic repair |
+| --- | --- | --- |
+| `generationId` | G1 | G1 |
+| `invocationOrder` | Starts at 0, increases per model call | Continues the same counter |
+| `userMessageId` | 101, after saving | 101 |
+| `assistantMessageId` | 102, after saving | 102 |
+| `nextSequence` | Starts at 1 | Continues after the original events |
+| `repairAttempt` (method parameter) | 0 | 1 |
+
+The message IDs point to rows in `chat_messages`. Keeping them in the context lets `appendEvents()` add repair events to the same assistant message and update both message token counts. Each attempt has its own response buffer and telemetry advisor.
+
+```text
+Assistant message #102
+├── 0: THOUGHT
+├── 1: MESSAGE (start)
+├── 2: FILE_EDIT
+├── 3: MESSAGE (completed)
+├── 4: BUILD_ERROR
+├── 5: REPAIR
+├── 6: MESSAGE (start)
+├── 7: FILE_EDIT
+└── 8: MESSAGE (completed)
+```
+
+For telemetry, one generation ID groups all model calls and automatic build repairs until a successful deployment or terminal failure. This is how we measure tokens needed to reach a successful build, as described in [phase 16](#what-does-the-generation-id-achieve).
+
+| Operation | Generation ID |
+| --- | --- |
+| Initial generation and tool calls | G1 |
+| Automatic build repair | G1 |
+| User clicks Fix issues for a runtime error | G2 |
+| Automatic build repair of runtime fix | G2 |
+
+### Why do we use both concatWith() and defer()?
+
+In phase 20, `concatWith()` made the SSE stream wait for file and chat persistence. We now also need to stream saving, building, repair and preview events. The original `doOnComplete()` callback only observed the end of the LLM stream. Its separately scheduled save could continue after SSE had closed. By concatenating another publisher, we make that work part of the same stream.
+
+`concatWith()` waits for the first publisher to complete before subscribing to the second one. Java still evaluates the arguments to `concatWith()` when we construct the pipeline. Consider this example with an initially empty buffer.
+
+```java
+StringBuilder buffer = new StringBuilder();
+
+Flux.just("Hello", " world")
+        .doOnNext(buffer::append)
+        .concatWith(Flux.just("Saved: " + buffer))
+        .subscribe(System.out::println);
+```
+
+The output is `Hello`, ` world`, and `Saved: `. Even though the last value is emitted after the first two, Java constructed it before any text was added to the buffer.
+
+We can delay constructing that second publisher with `Flux.defer()`.
+
+```java
+StringBuilder buffer = new StringBuilder();
+
+Flux.just("Hello", " world")
+        .doOnNext(buffer::append)
+        .concatWith(Flux.defer(() -> Flux.just("Saved: " + buffer)))
+        .subscribe(System.out::println);
+```
+
+Now the last value is `Saved: Hello world`. The lambda inside `defer()` runs when `concatWith()` subscribes to it, after the first publisher completes.
+
+Our generation service uses the same approach.
+
+```java
+.doOnNext(llmResponseBuffer::append)
+.concatWith(Flux.defer(() -> finalizeAttempt(context, repairAttempt,
+        llmResponseBuffer.toString(), timeToFirstText, telemetryAdvisor.messageTokens())))
+```
+
+This is a simplified version of the actual pipeline. `defer()` ensures we read the full response and the final telemetry totals when generation is over. `finalizeAttempt()` returns another `Flux` containing the saving and deployment stages.
+
+```mermaid
+flowchart TD
+    A[Construct pipeline and empty buffer] --> B[Spring subscribes to the stream]
+    B --> C[Append each LLM chunk to buffer]
+    C --> D[LLM publisher completes]
+    D --> E[concatWith subscribes to deferred publisher]
+    E --> F[defer reads complete buffer and constructs finalization]
+    F --> G[Emit SAVING and persist files and chat]
+    G --> H[Emit build and repair events if needed]
+    H --> I[Complete SSE]
+```
+
+Inside finalization, `Mono.fromCallable()` wraps the blocking save. `subscribeOn(Schedulers.boundedElastic())` selects the scheduler for the save when it is subscribed to. The operator itself does not start the save. Reactor subscribes to that publisher after emitting the `SAVING` event. We can therefore keep the code sequential without blocking a streaming thread while saving or building.
 
 ### Where does BuildErrorContextAdvisor run?
 
@@ -2302,7 +2549,7 @@ We retain `Flux<String>` and the same controller. The model still produces `<mes
 
 The backend uses the same generic tag parser to create `BUILD_ERROR` and `REPAIR` chat events from these server-generated tags. When compiler output identifies a source file, the optional `filename` attribute becomes the event's `filePath`. Errors without an identifiable file omit the attribute. These backend events use zero model tokens. The frontend parses the same tags alongside the original model protocol. Stop is disabled while saving, building and repairing, and the editor loads the preview after confirming the saved turn. If the single allowed repair fails, we keep the files and chat history, return a final failure tag, and allow the user to continue editing or manually retry deployment. Unknown exit statuses and infrastructure problems also end the repair flow, since another model call may not resolve them. The MVC async request timeout is now 30 minutes to accommodate the build and repair stages.
 
-Every deployment attempt still takes the existing project Redis lock and releases it when that attempt ends. The lock does not span the model's repair interval in this prototype. A unified generation/deployment lock, repeated-error fingerprinting and persistent generation IDs across separate HTTP requests remain future work. The [optional PostgreSQL constraint migration](../src/main/resources/db/chat-event-repair-types.sql) is required on an older database if its event-type check excludes `BUILD_ERROR` and `REPAIR`. A fresh database already allows both.
+Every deployment attempt still takes the existing project Redis lock and releases it when that attempt ends. The lock does not span the model's repair interval in this prototype. A unified generation/deployment lock and repeated-error fingerprinting remain future work. The [optional PostgreSQL constraint migration](../src/main/resources/db/chat-event-repair-types.sql) is required on an older database if its event-type check excludes `BUILD_ERROR` and `REPAIR`. A fresh database already allows both.
 
 ## What does the platform support now?
 
@@ -2315,7 +2562,7 @@ Every deployment attempt still takes the existing project Redis lock and release
 | Error recovery | One automatic installation or build repair after generation; browser runtime error notifications and user-triggered **Fix issues** requests |
 | Iterative editing | MinIO synchronization, Vite HMR and conditional dependency installation with full preview reload |
 
-The next major pieces are live verification of automatic build repair, persistent generation tracking across separate repair requests, chat memory, browser functional tests (such as Playwright), metrics dashboards and reproducible benchmark workloads. Direct GPU KV-cache experiments, dependency-aware scheduling and production-grade sandbox isolation remain future work.
+The next major pieces are live verification of automatic build repair, chat memory, browser functional tests (such as Playwright), metrics dashboards and reproducible benchmark workloads. Direct GPU KV-cache experiments, dependency-aware scheduling and production-grade sandbox isolation remain future work.
 
 ## End-to-end exercise
 
