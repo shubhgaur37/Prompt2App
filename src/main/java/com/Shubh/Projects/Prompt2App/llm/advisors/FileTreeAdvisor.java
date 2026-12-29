@@ -78,6 +78,7 @@ public class FileTreeAdvisor implements StreamAdvisor {
     public int getOrder() {
         // FileTreeAdvisor runs outside the tool-calling loop, so it fetches the file tree
         // once at the start of each request. Later tool rounds reuse that same tree.
-        return ToolCallingAdvisor.DEFAULT_ORDER - 1;
+        // Both context advisors run before the tool loop; the tree precedes build diagnostics.
+        return ToolCallingAdvisor.DEFAULT_ORDER - 2;
     }
 }
