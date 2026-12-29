@@ -58,5 +58,5 @@ public class ChatMessage {
     @CreationTimestamp
     Instant createdAt;
 
-    // Messages are append-only.
+    // Repair attempts append events to the existing assistant and update the turn's token totals.
 }

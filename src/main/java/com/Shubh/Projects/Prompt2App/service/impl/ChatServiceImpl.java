@@ -1,10 +1,12 @@
 package com.Shubh.Projects.Prompt2App.service.impl;
 
 import com.Shubh.Projects.Prompt2App.entity.ChatMessage;
+import com.Shubh.Projects.Prompt2App.entity.ChatEvent;
 import com.Shubh.Projects.Prompt2App.entity.ChatSession;
 import com.Shubh.Projects.Prompt2App.entity.ChatSessionId;
 import com.Shubh.Projects.Prompt2App.mapper.ChatMapper;
 import com.Shubh.Projects.Prompt2App.repository.ChatMessageRepository;
+import com.Shubh.Projects.Prompt2App.repository.ChatEventRepository;
 import com.Shubh.Projects.Prompt2App.repository.ChatSessionRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.ChatService;
@@ -25,6 +27,7 @@ import java.util.List;
 @Service
 public class ChatServiceImpl implements ChatService {
     ChatMessageRepository chatMessageRepository;
+    ChatEventRepository chatEventRepository;
     ChatSessionRepository chatSessionRepository;
     AuthUtil authUtil;
     ChatMapper chatMapper;
@@ -41,5 +44,22 @@ public class ChatServiceImpl implements ChatService {
         List<ChatMessage> chatMessageList = chatMessageRepository.findByChatSession(chatSession);
 
         return chatMapper.toListOfChatResponse(chatMessageList);
+    }
+
+    @Override
+    @Transactional
+    public void appendEvents(Long userMessageId, Long assistantMessageId, List<ChatEvent> events,
+                             Integer inputTokens, Integer outputTokens) {
+        ChatMessage userMessage = chatMessageRepository.findById(userMessageId).orElseThrow();
+        ChatMessage assistantMessage = chatMessageRepository.findById(assistantMessageId).orElseThrow();
+        // Insert only the new events, without merging the assistant's old event collection.
+        events.forEach(event -> event.setChatMessage(assistantMessage));
+        chatEventRepository.saveAll(events);
+        userMessage.setTokensUsed(add(userMessage.getTokensUsed(), inputTokens));
+        assistantMessage.setTokensUsed(add(assistantMessage.getTokensUsed(), outputTokens));
+    }
+
+    private Integer add(Integer previous, Integer current) {
+        return previous == null || current == null ? null : previous + current;
     }
 }

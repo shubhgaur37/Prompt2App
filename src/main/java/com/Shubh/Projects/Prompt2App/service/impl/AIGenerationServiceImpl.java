@@ -6,10 +6,10 @@ import com.Shubh.Projects.Prompt2App.entity.ChatSession;
 import com.Shubh.Projects.Prompt2App.entity.ChatSessionId;
 import com.Shubh.Projects.Prompt2App.enums.ChatEventType;
 import com.Shubh.Projects.Prompt2App.enums.MessageRole;
-import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.llm.AIPromptConfig;
 import com.Shubh.Projects.Prompt2App.llm.LLMResponseParser;
 import com.Shubh.Projects.Prompt2App.llm.advisors.FileTreeAdvisor;
+import com.Shubh.Projects.Prompt2App.llm.advisors.BuildErrorContextAdvisor;
 import com.Shubh.Projects.Prompt2App.llm.advisors.TelemetryAdvisor;
 import com.Shubh.Projects.Prompt2App.service.TelemetryService;
 import io.micrometer.tracing.Tracer;
@@ -18,7 +18,8 @@ import com.Shubh.Projects.Prompt2App.repository.ChatMessageRepository;
 import com.Shubh.Projects.Prompt2App.repository.ChatSessionRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.service.AIGenerationService;
-import com.Shubh.Projects.Prompt2App.service.DeploymentService;
+import com.Shubh.Projects.Prompt2App.service.BuildErrorResolverService;
+import com.Shubh.Projects.Prompt2App.service.ChatService;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -26,20 +27,18 @@ import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.SystemMessage;
-import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
-import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.core.scheduler.Schedulers;
-import reactor.util.retry.Retry;
 
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.HashMap;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -50,223 +49,201 @@ import java.util.concurrent.atomic.AtomicLong;
 public class AIGenerationServiceImpl implements AIGenerationService {
     ChatSessionRepository chatSessionRepository;
     ProjectFileService projectFileService;
-    DeploymentService deploymentService;
+    BuildErrorResolverService buildErrorResolverService;
+    ChatService chatService;
     ChatClient chatClient;
     AuthUtil authUtil;
     FileTreeAdvisor fileTreeAdvisor;
+    BuildErrorContextAdvisor buildErrorContextAdvisor;
     TelemetryService telemetryService;
     Tracer tracer;
     LLMResponseParser llmResponseParser;
 
     ChatMessageRepository chatMessageRepository;
 
+    static final int MAX_REPAIR_ATTEMPTS = 1;
+
+    // One context per user request. Repair attempts reuse these IDs and event positions.
+    @RequiredArgsConstructor
+    private static class GenerationContext {
+        final ChatSession chatSession;
+        final String userPrompt;
+        final String traceId;
+        final UUID generationId;
+        final AtomicInteger invocationOrder;
+        Long userMessageId;
+        Long assistantMessageId;
+        int nextSequence = 1;
+    }
+
     @Override
     @PreAuthorize("@security.canEditProject(#projectId)")
     public Flux<String> streamResponse(String userPrompt, Long projectId) {
         Long userId = authUtil.getCurrentUserId();
-
-        // Create a chat session if not exists
         ChatSession chatSession = createChatSessionIfNotExists(projectId, userId);
-
-        // Each call has its own builder. With one subscription, Reactor serializes appends
-        // and the background worker reads the result only after completion.
-        StringBuilder llmResponseBuffer = new StringBuilder();
-
-        Map<String, Object> advisorParams = Map.of(
-                "userId", userId,
-                "projectId", projectId
-        );
-        CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
 
         // The generation owns its ID and invocation counter. A later repair can create
         // another advisor with the same ID and counter, even under a different trace.
         UUID generationId = UUID.randomUUID();
         AtomicInteger invocationOrder = new AtomicInteger();
-        // Capture the trace before switching threads. One upstream trace can span several generations.
+
+        // Capture the trace ID on the request thread. The authenticated user ID is already
+        // part of the chat session and can be passed explicitly to the build worker.
         var span = tracer.currentSpan();
-        TelemetryAdvisor telemetryAdvisor = new TelemetryAdvisor(telemetryService, chatSession,
+        GenerationContext context = new GenerationContext(chatSession, userPrompt,
                 span == null ? null : span.context().traceId(), generationId, invocationOrder);
 
-        // "Thought for" estimates backend time to first text (TTFT). It cannot isolate model reasoning.
-        // Start after authorization and session setup. Include the wait for subscription, file tree
-        // lookup, network latency, model processing and any tool calls before the first text chunk.
-        // The old timer ran until doOnComplete, including later tool calls and the rest of generation.
-        // Neither timer includes the background file and chat saves.
+        return generateAttempt(context, null, 0)
+                .doOnCancel(() -> log.info("Generation cancelled | projectId={} generationId={}",
+                        projectId, context.generationId))
+                .doOnError(error -> log.error("AI generation failed for project {}", projectId, error));
+    }
+
+    private Flux<String> generateAttempt(GenerationContext context, String buildError, int attempt) {
+        ChatSessionId chatSessionId = context.chatSession.getChatSessionId();
+        Long projectId = chatSessionId.getProjectId();
+        StringBuilder llmResponseBuffer = new StringBuilder();
+        Map<String, Object> advisorParams = new HashMap<>(Map.of(
+                "userId", chatSessionId.getUserId(), "projectId", projectId));
+        if (buildError != null) {
+            // Context belongs to this repair request. Spring AI keeps that context during tool rounds.
+            advisorParams.put(BuildErrorContextAdvisor.BUILD_ERROR, buildError);
+        }
+        CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
+        // Each attempt measures its own usage. The generation ID and counter stay shared across repairs.
+        TelemetryAdvisor telemetryAdvisor = new TelemetryAdvisor(telemetryService, context.chatSession,
+                context.traceId, context.generationId, context.invocationOrder);
+
         long startNanos = System.nanoTime();
-        // Java requires captured local variables inside lambda to be final or effectively final.
-        // Each invocation gets its own AtomicLong. The lambda changes its value
-        // without reassigning the firstTextNanos reference.
-        AtomicLong firstTextNanos = new AtomicLong(-1L);
-        log.info("AI generation started | projectId={} generationId={} promptChars={}",
-                projectId, generationId, userPrompt.length());
+        // -1 means no text has arrived. Each attempt has its own timer and response buffer.
+        AtomicLong firstTextMillis = new AtomicLong(-1L);
+        log.info("AI generation started | projectId={} generationId={} repairAttempt={}",
+                projectId, context.generationId, attempt);
 
         return chatClient.prompt()
-                // Spring AI sends the first system message as top-level instructions,
-                // which GPT-6.2+ bills uncached. The next becomes a cacheable message.
+                // Keep the reusable system prompt in a separate message for prompt caching.
                 .system("Follow the developer instructions.")
                 .messages(new SystemMessage(AIPromptConfig.SYSTEM_PROMPT))
-                .user(userPrompt)
+                .user(context.userPrompt)
                 .tools(codeGenerationTools)
-                .advisors(advisorSpec -> advisorSpec
-                        .params(advisorParams)
-                        .advisors(fileTreeAdvisor, telemetryAdvisor))
+                .advisors(advisorSpec -> advisorSpec.params(advisorParams)
+                        .advisors(fileTreeAdvisor, buildErrorContextAdvisor, telemetryAdvisor))
                 .stream()
                 .chatResponse()
-                // A chunk can carry usage or finish metadata without generated text.
-                // If the lambda returns null, mapNotNull skips this chunk and the Flux continues.
-                // Neither the buffer nor the SSE client receives a value for that chunk.
-                // <String> makes the output type explicit for the IDE. Java can infer it from getText().
-                // The following doOn... callbacks preserve Flux<String>, including doOnError.
                 .<String>mapNotNull(response -> {
                     var result = response.getResult();
-                    if (result == null || result.getOutput() == null) {
-                        return null;
-                    }
+                    if (result == null || result.getOutput() == null) return null;
                     return result.getOutput().getText();
                 })
-                // Preserve whitespace-only chunks. Example: "return", " ", null, "value;"
-                // must produce "return value;" even when metadata arrives between tokens.
+                // Metadata-only chunks are skipped; whitespace-only text is kept as part of code.
                 .doOnNext(content -> {
-                    // -1 means no text yet. Even part of the opening <message> tag stops the timer.
-                    if (!content.isEmpty() && firstTextNanos.get() == -1L) {
-                        firstTextNanos.compareAndSet(-1L, System.nanoTime() - startNanos);
-                        log.info("First AI text received | ttftMs={}",
-                                Duration.ofNanos(firstTextNanos.get()).toMillis());
+                    if (!content.isEmpty() && firstTextMillis.compareAndSet(-1L, elapsedMillis(startNanos))) {
+                        log.info("First AI text received | ttftMs={}", firstTextMillis.get());
                     }
                     llmResponseBuffer.append(content);
                 })
-                .doOnComplete(() -> log.info("AI stream completed | projectId={} elapsedMs={} responseChars={}",
-                        projectId, elapsedMillis(startNanos), llmResponseBuffer.length()))
-                // concatWith subscribes to the save only after the AI stream completes successfully.
-                // Previously schedule() returned immediately, allowing SSE to finish before the files were saved.
-                // The frontend relies on successful SSE completion before enabling Preview.
-                // Waiting for file and chat persistence prevents deployment from reading partially saved files.
-                // The SSE stream now completes only after finalizeChat finishes successfully.
-                // fromRunnable emits no text, preserving the frontend parser's existing format.
-                .concatWith(Mono.<String>fromRunnable(() -> {
-                    Duration timeToFirstText = Duration.ofNanos(Math.max(0L, firstTextNanos.get()));
-                    finalizeChat(chatSession, llmResponseBuffer.toString(), userPrompt,
-                            timeToFirstText, telemetryAdvisor.messageTokens());
-                    log.info("AI generation saved | projectId={} totalMs={}",
-                            projectId, elapsedMillis(startNanos));
-                }).subscribeOn(Schedulers.boundedElastic()))
-                // Cancellation can come from a disconnected SSE client during generation or persistence.
-                .doOnCancel(() -> log.info("AI stream cancelled | projectId={} elapsedMs={}",
-                        projectId, elapsedMillis(startNanos)))
-                // Passing the Throwable last logs the full stack trace and nested causes,
-                // including provider failures and exceptions during the concatenated save.
-                .doOnError(error -> log.error("AI streaming failed for project {}", projectId, error));
+                // Keep SSE open after the LLM stream ends: first commit the files and chat,
+                // then verify the project. A repair starts a fresh model request through the advisors.
+                .concatWith(Flux.defer(() -> finalizeAttempt(context, attempt, llmResponseBuffer.toString(),
+                        Duration.ofMillis(Math.max(0L, firstTextMillis.get())), telemetryAdvisor.messageTokens())));
+    }
+
+    private Flux<String> finalizeAttempt(GenerationContext context, int attempt, String fullText,
+                                               Duration timeToFirstText, TelemetryAdvisor.MessageTokens tokens) {
+        Mono<Boolean> saved = Mono.fromCallable(() -> finalizeChat(context, fullText, timeToFirstText, tokens))
+                .subscribeOn(Schedulers.boundedElastic());
+        ChatSessionId chatSessionId = context.chatSession.getChatSessionId();
+        return Flux.just(llmResponseParser.platformEvent("status", "SAVING"))
+                .concatWith(saved.flatMapMany(filesChanged -> {
+                    if (filesChanged) {
+                        return Flux.just(llmResponseParser.platformEvent("status", "BUILDING"))
+                                .concatWith(buildErrorResolverService.build(chatSessionId.getProjectId(), chatSessionId.getUserId())
+                                        .flatMapMany(result -> handleBuildResult(context, attempt, result)));
+                    }
+                    // A conversation-only answer does not require a deployment.
+                    if (attempt == 0) return Flux.empty();
+                    return Flux.just(llmResponseParser.platformEvent("build-failed", "No file changes were produced by the repair."));
+                }));
+    }
+
+    private Flux<String> handleBuildResult(GenerationContext context, int attempt,
+                                                    BuildErrorResolverService.BuildResult result) {
+        if (result.successful()) {
+            return Flux.just(llmResponseParser.platformEvent("preview", result.previewUrl()));
+        }
+        boolean canRepair = result.repairable() && attempt < MAX_REPAIR_ATTEMPTS;
+        // The original chat has already committed. Save the diagnostic and repair
+        // event before asking the model again, so they survive failed repairs.
+        String errorTag = llmResponseParser.platformEvent("error", result.diagnostics());
+        String repairTag = canRepair ? llmResponseParser.platformEvent("repair", "Automatic build repair attempt " + (attempt + 1)) : "";
+        // Use one tag format for persistence and SSE, just like ordinary model events.
+        List<ChatEvent> events = llmResponseParser.parseChatEvents(errorTag + repairTag);
+        return Mono.fromRunnable(() -> appendEvents(context, events, 0, 0))
+                .subscribeOn(Schedulers.boundedElastic())
+                .thenMany(Flux.just(errorTag))
+                .concatWith(Flux.defer(() -> {
+                    if (!canRepair) {
+                        return Flux.just(llmResponseParser.platformEvent("build-failed", result.diagnostics()));
+                    }
+                    // A new repair call reuses the original chat and generation context. Its own
+                    // file tree and build diagnostics are added once before entering the tool loop.
+                    return Flux.just(repairTag,
+                                    llmResponseParser.platformEvent("status", "REPAIRING"))
+                            .concatWith(generateAttempt(context, errorTag, attempt + 1))
+                            .onErrorResume(error -> {
+                                log.error("Automatic repair failed | generationId={}", context.generationId, error);
+                                return Flux.just(llmResponseParser.platformEvent("build-failed", "Automatic repair failed."));
+                            });
+                }));
+    }
+
+    private boolean finalizeChat(GenerationContext context, String completeLLMResponse,
+                                Duration timeToFirstText, TelemetryAdvisor.MessageTokens tokens) {
+        ChatSessionId chatSessionId = context.chatSession.getChatSessionId();
+        List<ChatEvent> chatEvents = llmResponseParser.parseChatEvents(completeLLMResponse);
+        // Only actual backend build results may create diagnostic and repair events.
+        chatEvents.removeIf(event -> event.getType() == ChatEventType.BUILD_ERROR || event.getType() == ChatEventType.REPAIR);
+        boolean filesChanged = false;
+        for (ChatEvent event : chatEvents) {
+            if (event.getType() == ChatEventType.FILE_EDIT) {
+                projectFileService.saveProjectFile(chatSessionId.getProjectId(), chatSessionId.getUserId(),
+                        event.getFilePath(), event.getContent());
+                filesChanged = true;
+            }
+        }
+
+        if (context.assistantMessageId == null) {
+            ChatMessage userMessage = ChatMessage.builder().role(MessageRole.USER).chatSession(context.chatSession)
+                    .content(context.userPrompt).tokensUsed(tokens.input()).build();
+            ChatMessage assistantMessage = ChatMessage.builder().role(MessageRole.ASSISTANT).chatSession(context.chatSession)
+                    .content("--ASSISTANT MESSAGE--").tokensUsed(tokens.output()).chatEvents(chatEvents).build();
+
+            // The initial turn owns one THOUGHT event. Later repair events append after it.
+            chatEvents.forEach(event -> event.setSequenceOrder(context.nextSequence++));
+            if (!completeLLMResponse.isEmpty()) {
+                chatEvents.add(ChatEvent.builder().type(ChatEventType.THOUGHT).sequenceOrder(0).tokensUsed(0)
+                        .content("Thought for " + timeToFirstText.toSeconds() + "s").build());
+            }
+            chatEvents.forEach(event -> event.setChatMessage(assistantMessage));
+            // Save and commit both messages before attempting any build.
+            List<ChatMessage> saved = chatMessageRepository.saveAll(List.of(userMessage, assistantMessage));
+            context.userMessageId = saved.get(0).getId();
+            context.assistantMessageId = saved.get(1).getId();
+        } else {
+            // The repair adds events to the existing assistant instead of creating a new chat turn.
+            appendEvents(context, chatEvents, tokens.input(), tokens.output());
+        }
+        return filesChanged;
+    }
+
+    private void appendEvents(GenerationContext context, List<ChatEvent> events, Integer input, Integer output) {
+        // Parsed event order restarts at 1 on each attempt; continue the original message's order.
+        events.forEach(event -> event.setSequenceOrder(context.nextSequence++));
+        chatService.appendEvents(context.userMessageId, context.assistantMessageId, events, input, output);
     }
 
     private long elapsedMillis(long startNanos) {
-        return Duration.ofNanos(System.nanoTime() - startNanos).toMillis();
-    }
-
-    private void finalizeChat(ChatSession chatSession, String completeLLMResponse, String userPrompt,
-                              Duration timeToFirstText, TelemetryAdvisor.MessageTokens tokens) {
-
-        ChatSessionId chatSessionId = chatSession.getChatSessionId();
-        List<ChatEvent> chatEventList = llmResponseParser.parseChatEvents(completeLLMResponse);
-        // Compare the last generated root package.json with the stored content BEFORE
-        // overwriting it. An unchanged manifest may still appear in the model's output.
-        boolean packageJsonChanged = hasPackageJsonChanged(chatSessionId.getProjectId(), chatEventList);
-        if (chatEventList.isEmpty()) {
-            log.warn("No recognized AI response tags | responseChars={}",
-                    completeLLMResponse.length());
-        }
-        log.debug("AI response parsed | parsedEvents={}", chatEventList.size());
-
-        // create a user message, events only saved for assistant message
-        ChatMessage userMessage = ChatMessage.builder()
-                .role(MessageRole.USER)
-                .tokensUsed(tokens.input())
-                .chatSession(chatSession)
-                .content(userPrompt)
-                .build();
-
-        // create assistant message
-        ChatMessage assistantMessage = ChatMessage.builder()
-                .role(MessageRole.ASSISTANT)
-                .tokensUsed(tokens.output())
-                .chatEvents(chatEventList)
-                .chatSession(chatSession)
-                .content("--ASSISTANT MESSAGE--")
-                .build();
-
-        // THOUGHT is a UI estimate of the initial wait. A metadata-only stream has no first text.
-        // Parsed events start at 1, so @OrderBy loads this event first even though we append it at the end of list
-        if (!completeLLMResponse.isEmpty()) {
-            chatEventList.add(ChatEvent.builder()
-                    .type(ChatEventType.THOUGHT)
-                    .tokensUsed(0) // This timing label is generated locally.
-                    .content("Thought for " + timeToFirstText.toSeconds() + "s")
-                    .sequenceOrder(0)
-                    .build());
-        }
-
-        int filesSaved = 0;
-        for (ChatEvent chatEvent : chatEventList) {
-            if (chatEvent.getType() == ChatEventType.FILE_EDIT) {
-                projectFileService.saveProjectFile(chatSessionId.getProjectId(), chatSessionId.getUserId(),
-                        chatEvent.getFilePath(), chatEvent.getContent());
-                filesSaved++;
-            }
-            // Cascading persists the events, but each event owns its message foreign key.
-            chatEvent.setChatMessage(assistantMessage);
-        }
-
-        // Save both messages in one transaction. Saving the cascaded events again
-        // previously caused Hibernate to SELECT each detached event for a merge.
-        chatMessageRepository.saveAll(List.of(userMessage, assistantMessage));
-        log.debug("AI chat persisted | messages=2 events={} filesSaved={}",
-                chatEventList.size(), filesSaved);
-
-        if (packageJsonChanged) {
-            // All generated files have reached MinIO. The deployment service checks for a
-            // live assigned preview and installs only if its installed package hash differs.
-            // Run separately so a slow or failed install doesn't delay chat SSE completion
-            // or make an already saved generation appear to have failed.
-            refreshPreviewDependencies(chatSessionId.getProjectId());
-        }
-    }
-
-    private boolean hasPackageJsonChanged(Long projectId, List<ChatEvent> chatEvents) {
-        String updatedPackageJson = chatEvents.stream()
-                .filter(event -> event.getType() == ChatEventType.FILE_EDIT)
-                .filter(event -> "package.json".equals(event.getFilePath()) || "/package.json".equals(event.getFilePath()))
-                .map(ChatEvent::getContent)
-                .reduce((previous, current) -> current)
-                .orElse(null);
-
-        if (updatedPackageJson == null) {
-            return false;
-        }
-        try {
-            String existingPackageJson = projectFileService.getFileContent(projectId, "package.json").content();
-            return !Objects.equals(existingPackageJson, updatedPackageJson);
-        } catch (ResourceNotFoundException e) {
-            // A new manifest is a change, even if the project had no package.json before.
-            return true;
-        } catch (RuntimeException e) {
-            // A failed comparison should not prevent saving the generated files. The runner
-            // will still compare its installed hash before deciding whether to install.
-            log.warn("Could not compare package.json for project {}", projectId, e);
-            return true;
-        }
-    }
-
-    private void refreshPreviewDependencies(Long projectId) {
-        // This is an internal operation for an already authorized generation. No JWT
-        // lookup is needed on the asynchronous worker. Retry only when another deployment
-        // owns the same project lock, and never automatically retry a failing build/install.
-        Mono.fromRunnable(() -> deploymentService.refreshDependenciesIfActive(projectId))
-                .subscribeOn(Schedulers.boundedElastic())
-                .retryWhen(Retry.fixedDelay(60, Duration.ofSeconds(10))
-                        .filter(error -> error instanceof ResponseStatusException ex
-                                && ex.getStatusCode() == HttpStatus.CONFLICT))
-                .doOnError(error -> log.error("Preview dependency refresh failed for project {}", projectId, error))
-                .onErrorComplete()
-                .subscribe();
+        return TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNanos);
     }
 
     private ChatSession createChatSessionIfNotExists(Long projectId, Long userId) {

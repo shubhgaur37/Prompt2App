@@ -7,6 +7,16 @@ spring:
   application:
     name: Prompt2App
 
+  reactor:
+    # Carry the current trace across Reactor callbacks and scheduled work.
+    context-propagation: auto
+
+  mvc:
+    async:
+      # One SSE request now includes tool calls, file saves, build and one automatic repair.
+      # Sending chunks does not reset this overall async request timer.
+      request-timeout: 30m
+
   datasource:
     url: jdbc:postgresql://localhost:9000/AppDB
     username: user
