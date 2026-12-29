@@ -1,6 +1,7 @@
 package com.Shubh.Projects.Prompt2App.service.impl;
 
 import com.Shubh.Projects.Prompt2App.errors.DeploymentCommandException;
+import com.Shubh.Projects.Prompt2App.security.SecurityExpressions;
 import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.PodBuilder;
 import io.fabric8.kubernetes.api.model.PodList;
@@ -10,6 +11,7 @@ import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.*;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
@@ -27,12 +29,20 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class KubernetesDeploymentServiceTest {
-    private static final String ROUTE_KEY = "route:project-3.app.prompt2app.com";
+    private static final String ROUTE_KEY = "route:project-3.localhost";
     private static final String MANIFEST_HASH = "new-hash  /app/package.json";
     private final KubernetesClient kubernetesClient = mock(KubernetesClient.class, RETURNS_DEEP_STUBS);
     private final StringRedisTemplate stringRedisTemplate = mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS);
+    private final SecurityExpressions securityExpressions = mock(SecurityExpressions.class);
     private final KubernetesDeploymentService kubernetesDeploymentService =
-            new KubernetesDeploymentService(kubernetesClient, stringRedisTemplate);
+            new KubernetesDeploymentService(kubernetesClient, stringRedisTemplate, securityExpressions, "localhost");
+
+    @Test
+    void rejectsGenerationDeploymentWithoutProjectEditPermission() {
+        when(securityExpressions.canEditProject(3L, 7L)).thenReturn(false);
+        assertThrows(AccessDeniedException.class, () -> kubernetesDeploymentService.deployForGeneration(3L, 7L));
+        verifyNoInteractions(kubernetesClient, stringRedisTemplate);
+    }
 
     @Test
     void rejectsSecondDeploymentBeforeAccessingKubernetes() {
@@ -115,6 +125,17 @@ class KubernetesDeploymentServiceTest {
         assertEquals(3, commands.size(), "only sync and the two hash checks should run");
         assertFalse(commands.stream().anyMatch(command -> command.contains("pnpm")));
         verify(stringRedisTemplate).execute(eq(KubernetesDeploymentService.RELEASE_LOCK), anyList(), anyString());
+    }
+
+    @Test
+    void usesConfiguredDomainForPreviewUrlAndRedisRoute() {
+        var service = new KubernetesDeploymentService(kubernetesClient, stringRedisTemplate, securityExpressions,
+                "preview.example.test");
+        stubCommands(activePreview(), new ArrayList<>(), MANIFEST_HASH, false);
+
+        assertEquals("http://project-3.preview.example.test:8090", service.deploy(3L).previewUrl());
+        verify(stringRedisTemplate.opsForValue()).set("route:project-3.preview.example.test",
+                "10.244.0.7:5173", 6, java.util.concurrent.TimeUnit.HOURS);
     }
 
     @Test

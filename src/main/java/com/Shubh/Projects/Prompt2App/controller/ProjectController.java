@@ -1,9 +1,11 @@
 package com.Shubh.Projects.Prompt2App.controller;
 
+import com.Shubh.Projects.Prompt2App.dto.deploy.DeployResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectRequest;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectResponse;
 import com.Shubh.Projects.Prompt2App.dto.project.ProjectSummaryResponse;
 import com.Shubh.Projects.Prompt2App.service.ProjectService;
+import com.Shubh.Projects.Prompt2App.service.DeploymentService;
 import jakarta.validation.Valid;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
@@ -21,6 +23,12 @@ import java.util.List;
 public class ProjectController {
 
     ProjectService projectService;
+    DeploymentService deploymentService;
+
+    @PostMapping("/{id}/deploy")
+    public ResponseEntity<DeployResponse> deployProject(@PathVariable("id") Long id) {
+        return ResponseEntity.ok(deploymentService.deploy(id));
+    }
 
     @GetMapping
     public ResponseEntity<List<ProjectSummaryResponse>> getMyProjects() {

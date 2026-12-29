@@ -41,7 +41,7 @@ function createPreviewServer(resolveTarget, editorOrigins = allowedParentOrigins
     });
 
     const server = http.createServer(async (req, res) => {
-        const rawHost = req.headers.host || ''; // project-3.app.prompt2app.com:8090
+        const rawHost = req.headers.host || ''; // e.g. project-3.localhost:8090
         const hostname = rawHost.split(':')[0];
 
         const targetIp = await resolveTarget(hostname);

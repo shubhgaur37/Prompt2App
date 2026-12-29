@@ -1,3 +1,8 @@
+preview:
+  # Browsers resolve project-specific .localhost names to loopback without /etc/hosts entries.
+  # Deployment environments can override this property through PREVIEW_DOMAIN.
+  domain: localhost
+
 spring:
   application:
     name: Prompt2App

@@ -38,6 +38,11 @@ public class SecurityExpressions {
         return hasProjectPermission(projectId, EDIT);
     }
 
+    // Internal workers receive the user ID captured from an authenticated request.
+    public boolean canEditProject(Long projectId, Long userId) {
+        return hasProjectPermission(projectId, userId, EDIT);
+    }
+
     public boolean canManageProjectMembers(Long projectId) {
         return hasProjectPermission(projectId, MANAGE_MEMBERS);
     }
@@ -51,7 +56,10 @@ public class SecurityExpressions {
     }
 
     private boolean hasProjectPermission(Long projectId, ProjectPermission permission) {
-        Long userId = authUtil.getCurrentUserId();
+        return hasProjectPermission(projectId, authUtil.getCurrentUserId(), permission);
+    }
+
+    private boolean hasProjectPermission(Long projectId, Long userId, ProjectPermission permission) {
         return projectMemberRepository
                 .findRoleByProjectIdUserId(projectId, userId)
                 .map(projectRole -> projectRole.getPermissionSet().contains(permission))
