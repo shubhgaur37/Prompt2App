@@ -42,6 +42,7 @@ public class KubernetesDeploymentService implements DeploymentService {
     SecurityExpressions securityExpressions;
     String previewDomain;
 
+    // Constructor injection keeps previewDomain final and lets unit tests supply it without Spring.
     public KubernetesDeploymentService(KubernetesClient kubernetesClient, StringRedisTemplate stringRedisTemplate,
                                       SecurityExpressions securityExpressions, @Value("${preview.domain}") String previewDomain) {
         this.kubernetesClient = kubernetesClient;
