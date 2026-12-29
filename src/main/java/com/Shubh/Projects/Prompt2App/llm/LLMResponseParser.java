@@ -79,12 +79,17 @@ public class LLMResponseParser {
                     event.setContent(body.replaceFirst("^\\R", "").replaceFirst("\\R\\z", ""));
                 }
                 case "error", "repair" -> {
+                    // Both backend tags share parsing logic. Only an error can have a filename attribute.
+                    // Example: <error filename="src/App.tsx">Type mismatch</error> becomes BUILD_ERROR.
+                    // <repair>Automatic build repair attempt 1</repair> becomes REPAIR.
                     boolean error = "error".equals(matcher.group(2));
                     event.setType(error ? ChatEventType.BUILD_ERROR : ChatEventType.REPAIR);
                     if (error && !attributes.isBlank()) {
                         event.setFilePath(getAttribute(attributes, "filename"));
                     }
-                    // Backend events are escaped on the wire; store the original diagnostic text.
+                    // platformEvent escapes special characters so diagnostics cannot form accidental tags.
+                    // Example: Promise<string> travels as Promise&lt;string&gt; and is restored before saving.
+                    // Decode &amp; last to preserve any literal entities in the original text.
                     event.setContent(body.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&"));
                 }
             }

@@ -99,15 +99,16 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 .doOnError(error -> log.error("AI generation failed for project {}", projectId, error));
     }
 
-    private Flux<String> generateAttempt(GenerationContext context, String buildError, int attempt) {
+    // repairAttempt starts at 0 for the original generation and increases for each automatic repair.
+    private Flux<String> generateAttempt(GenerationContext context, String deploymentError, int repairAttempt) {
         ChatSessionId chatSessionId = context.chatSession.getChatSessionId();
         Long projectId = chatSessionId.getProjectId();
         StringBuilder llmResponseBuffer = new StringBuilder();
         Map<String, Object> advisorParams = new HashMap<>(Map.of(
                 "userId", chatSessionId.getUserId(), "projectId", projectId));
-        if (buildError != null) {
+        if (deploymentError != null) {
             // Context belongs to this repair request. Spring AI keeps that context during tool rounds.
-            advisorParams.put(BuildErrorContextAdvisor.BUILD_ERROR, buildError);
+            advisorParams.put(BuildErrorContextAdvisor.BUILD_ERROR, deploymentError);
         }
         CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
         // Each attempt measures its own usage. The generation ID and counter stay shared across repairs.
@@ -118,7 +119,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         // -1 means no text has arrived. Each attempt has its own timer and response buffer.
         AtomicLong firstTextMillis = new AtomicLong(-1L);
         log.info("AI generation started | projectId={} generationId={} repairAttempt={}",
-                projectId, context.generationId, attempt);
+                projectId, context.generationId, repairAttempt);
 
         return chatClient.prompt()
                 // Keep the reusable system prompt in a separate message for prompt caching.
@@ -144,52 +145,64 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 })
                 // Keep SSE open after the LLM stream ends: first commit the files and chat,
                 // then verify the project. A repair starts a fresh model request through the advisors.
-                .concatWith(Flux.defer(() -> finalizeAttempt(context, attempt, llmResponseBuffer.toString(),
+                // concatWith waits for the LLM to complete. defer also delays reading the buffer
+                // and usage totals until that point, when all generated chunks have arrived.
+                .concatWith(Flux.defer(() -> finalizeAttempt(context, repairAttempt, llmResponseBuffer.toString(),
                         Duration.ofMillis(Math.max(0L, firstTextMillis.get())), telemetryAdvisor.messageTokens())));
     }
 
-    private Flux<String> finalizeAttempt(GenerationContext context, int attempt, String fullText,
+    private Flux<String> finalizeAttempt(GenerationContext context, int repairAttempt, String fullText,
                                                Duration timeToFirstText, TelemetryAdvisor.MessageTokens tokens) {
-        Mono<Boolean> saved = Mono.fromCallable(() -> finalizeChat(context, fullText, timeToFirstText, tokens))
+        // Lazily save files and chat events after generation. subscribeOn runs the blocking
+        // MinIO and JPA work on a boundedElastic worker once subscribed. Returns true if files were edited.
+        Mono<Boolean> saveChatAndFiles = Mono.fromCallable(() -> finalizeChat(context, fullText, timeToFirstText, tokens))
                 .subscribeOn(Schedulers.boundedElastic());
+
         ChatSessionId chatSessionId = context.chatSession.getChatSessionId();
+        // Send SAVING first, then subscribe to saveChatAndFiles. Send BUILDING after persistence succeeds.
+        // flatMapMany converts the single Boolean into a Flux of SSE text events.
         return Flux.just(llmResponseParser.platformEvent("status", "SAVING"))
-                .concatWith(saved.flatMapMany(filesChanged -> {
-                    if (filesChanged) {
+                .concatWith(saveChatAndFiles.flatMapMany(hasFileEdits -> {
+                    if (hasFileEdits) {
                         return Flux.just(llmResponseParser.platformEvent("status", "BUILDING"))
                                 .concatWith(buildErrorResolverService.build(chatSessionId.getProjectId(), chatSessionId.getUserId())
-                                        .flatMapMany(result -> handleBuildResult(context, attempt, result)));
+                                        // One BuildResult can produce a preview URL or multiple repair events.
+                                        .flatMapMany(deploymentResult -> handleBuildResult(context, repairAttempt, deploymentResult)));
                     }
-                    // A conversation-only answer does not require a deployment.
-                    if (attempt == 0) return Flux.empty();
+                    // Conversation-only answers use MESSAGE with phase "completed" and contain no FILE_EDIT.
+                    // An automatic repair without file edits cannot proceed to another build.
+                    if (repairAttempt == 0) return Flux.empty();
                     return Flux.just(llmResponseParser.platformEvent("build-failed", "No file changes were produced by the repair."));
                 }));
     }
 
-    private Flux<String> handleBuildResult(GenerationContext context, int attempt,
-                                                    BuildErrorResolverService.BuildResult result) {
-        if (result.successful()) {
-            return Flux.just(llmResponseParser.platformEvent("preview", result.previewUrl()));
+    private Flux<String> handleBuildResult(GenerationContext context, int repairAttempt,
+                                                    BuildErrorResolverService.BuildResult deploymentResult) {
+        // A non-null preview URL confirms deployment succeeded. The frontend receives it through SSE.
+        if (deploymentResult.successful()) {
+            return Flux.just(llmResponseParser.platformEvent("preview", deploymentResult.previewUrl()));
         }
-        boolean canRepair = result.repairable() && attempt < MAX_REPAIR_ATTEMPTS;
-        // The original chat has already committed. Save the diagnostic and repair
-        // event before asking the model again, so they survive failed repairs.
-        String errorTag = llmResponseParser.platformEvent("error", result.diagnostics());
-        String repairTag = canRepair ? llmResponseParser.platformEvent("repair", "Automatic build repair attempt " + (attempt + 1)) : "";
+        // The resolver classifies the error as repairable; also check whether retries remain.
+        boolean canAttemptRepair = deploymentResult.repairable() && repairAttempt < MAX_REPAIR_ATTEMPTS;
+        // The original chat has already committed. Save a BUILD_ERROR for every failed deployment.
+        // Also save a REPAIR event when another attempt is allowed, before asking the model again.
+        String deploymentError = llmResponseParser.platformEvent("error", deploymentResult.diagnostics());
+        String repairTag = canAttemptRepair ? llmResponseParser.platformEvent("repair", "Automatic build repair attempt " + (repairAttempt + 1)) : "";
+        // The frontend renders BUILD_ERROR and REPAIR while streaming and from saved chat history.
         // Use one tag format for persistence and SSE, just like ordinary model events.
-        List<ChatEvent> events = llmResponseParser.parseChatEvents(errorTag + repairTag);
+        List<ChatEvent> events = llmResponseParser.parseChatEvents(deploymentError + repairTag);
         return Mono.fromRunnable(() -> appendEvents(context, events, 0, 0))
                 .subscribeOn(Schedulers.boundedElastic())
-                .thenMany(Flux.just(errorTag))
+                .thenMany(Flux.just(deploymentError))
                 .concatWith(Flux.defer(() -> {
-                    if (!canRepair) {
-                        return Flux.just(llmResponseParser.platformEvent("build-failed", result.diagnostics()));
+                    if (!canAttemptRepair) {
+                        return Flux.just(llmResponseParser.platformEvent("build-failed", deploymentResult.diagnostics()));
                     }
                     // A new repair call reuses the original chat and generation context. Its own
                     // file tree and build diagnostics are added once before entering the tool loop.
                     return Flux.just(repairTag,
                                     llmResponseParser.platformEvent("status", "REPAIRING"))
-                            .concatWith(generateAttempt(context, errorTag, attempt + 1))
+                            .concatWith(generateAttempt(context, deploymentError, repairAttempt + 1))
                             .onErrorResume(error -> {
                                 log.error("Automatic repair failed | generationId={}", context.generationId, error);
                                 return Flux.just(llmResponseParser.platformEvent("build-failed", "Automatic repair failed."));
@@ -203,15 +216,16 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         List<ChatEvent> chatEvents = llmResponseParser.parseChatEvents(completeLLMResponse);
         // Only actual backend build results may create diagnostic and repair events.
         chatEvents.removeIf(event -> event.getType() == ChatEventType.BUILD_ERROR || event.getType() == ChatEventType.REPAIR);
-        boolean filesChanged = false;
+        boolean hasFileEdits = false;
         for (ChatEvent event : chatEvents) {
             if (event.getType() == ChatEventType.FILE_EDIT) {
                 projectFileService.saveProjectFile(chatSessionId.getProjectId(), chatSessionId.getUserId(),
                         event.getFilePath(), event.getContent());
-                filesChanged = true;
+                hasFileEdits = true;
             }
         }
-
+        // Null on the first attempt of each generation, even when the chat session already exists.
+        // Repairs reuse the saved message IDs and append events to the same conversation turn.
         if (context.assistantMessageId == null) {
             ChatMessage userMessage = ChatMessage.builder().role(MessageRole.USER).chatSession(context.chatSession)
                     .content(context.userPrompt).tokensUsed(tokens.input()).build();
@@ -226,17 +240,18 @@ public class AIGenerationServiceImpl implements AIGenerationService {
             }
             chatEvents.forEach(event -> event.setChatMessage(assistantMessage));
             // Save and commit both messages before attempting any build.
-            List<ChatMessage> saved = chatMessageRepository.saveAll(List.of(userMessage, assistantMessage));
-            context.userMessageId = saved.get(0).getId();
-            context.assistantMessageId = saved.get(1).getId();
+            List<ChatMessage> savedMessages = chatMessageRepository.saveAll(List.of(userMessage, assistantMessage));
+            context.userMessageId = savedMessages.get(0).getId();
+            context.assistantMessageId = savedMessages.get(1).getId();
         } else {
             // The repair adds events to the existing assistant instead of creating a new chat turn.
             appendEvents(context, chatEvents, tokens.input(), tokens.output());
         }
-        return filesChanged;
+        return hasFileEdits;
     }
 
     private void appendEvents(GenerationContext context, List<ChatEvent> events, Integer input, Integer output) {
+        // Add events under the existing assistant message and accumulate the turn's token usage.
         // Parsed event order restarts at 1 on each attempt; continue the original message's order.
         events.forEach(event -> event.setSequenceOrder(context.nextSequence++));
         chatService.appendEvents(context.userMessageId, context.assistantMessageId, events, input, output);

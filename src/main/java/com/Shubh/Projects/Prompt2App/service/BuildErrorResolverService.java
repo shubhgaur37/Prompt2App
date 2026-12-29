@@ -14,14 +14,15 @@ public class BuildErrorResolverService {
     private final DeploymentService deploymentService;
 
     public record BuildResult(String previewUrl, String diagnostics, boolean repairable) {
+        // Deployment returns a preview URL only after Vite is reachable and the route is registered.
         public boolean successful() {
             return previewUrl != null;
         }
     }
 
     public Mono<BuildResult> build(Long projectId, Long userId) {
-        // Kubernetes commands block. The worker receives the authenticated user ID from the
-        // generation request and deployForGeneration rechecks permission without a thread-local JWT.
+        // Kubernetes commands block while waiting for execution results. boundedElastic keeps
+        // reactive processing threads available. The worker rechecks permission using the captured user ID.
         return Mono.fromCallable(() -> {
             try {
                 return new BuildResult(deploymentService.deployForGeneration(projectId, userId).previewUrl(), null, false);
@@ -36,8 +37,9 @@ public class BuildErrorResolverService {
 
     private boolean isRepairable(DeploymentCommandException error) {
         int exitCode = error.getResult().exitCode();
-        // Only known install/compile/build failures should trigger code repair. A timeout,
-        // terminated process or connectivity problem requires another deployment attempt.
+        // 0 means success, -1 means no exit code (e.g. timeout), and 128+ can indicate a signal.
+        // A normal non-zero exit from install, TypeScript or build is treated as repairable.
+        // This is a heuristic: even pnpm install can fail because of a network problem.
         return exitCode > 0 && exitCode < 128 && ("dependency installation".equals(error.getStage())
                 || "TypeScript check".equals(error.getStage()) || "build".equals(error.getStage()));
     }

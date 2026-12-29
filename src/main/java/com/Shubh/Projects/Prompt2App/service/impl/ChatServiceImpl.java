@@ -48,6 +48,8 @@ public class ChatServiceImpl implements ChatService {
 
     @Override
     @Transactional
+    // Append new events under the existing assistant message and accumulate input/output token usage.
+    // Fixing a browser runtime error starts a new generation, which may itself need automatic build repair.
     public void appendEvents(Long userMessageId, Long assistantMessageId, List<ChatEvent> events,
                              Integer inputTokens, Integer outputTokens) {
         ChatMessage userMessage = chatMessageRepository.findById(userMessageId).orElseThrow();
