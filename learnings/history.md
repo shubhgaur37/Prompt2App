@@ -1,6 +1,6 @@
 # Prompt2App commit ledger
 
-[Return to the learning guide](README.md) · 130 commits through `b7fc8bf` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous.
+[Return to the learning guide](README.md) · 161 commits through `c240dad` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous. Frontend changes outside this repository are described separately in the guide.
 
 To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b79 -- src/main/java`.
 
@@ -211,3 +211,75 @@ To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b7
 | ---: | --- | --- | --- |
 | 129 | `5c064a3` | 2026-12-20 | Implementing: timer to first Response and populating THOUGHT event |
 | 130 | `b7fc8bf` | 2026-12-20 | Updating README.md |
+
+## Phase 15 · [Following concurrent requests](README.md#phase-15)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 131 | `c68b415` | 2026-12-20 | Adding Micrometer tracing and logging |
+| 132 | `572271d` | 2026-12-20 | Updating learnings |
+| 133 | `9614f63` | 2026-12-22 | Updating learnings and pom.xml |
+
+## Phase 16 · [Telemetry and token usage](README.md#phase-16)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 134 | `0e3589d` | 2026-12-24 | Updating Todo for Code Generation |
+| 135 | `3b6bedb` | 2026-12-24 | Adding AuthUtil to AuthController |
+| 136 | `791438d` | 2026-12-24 | fix: return application DTOs for chat history |
+| 137 | `9a4e4ae` | 2026-12-24 | feat: estimate token counts for chat events |
+| 138 | `764655c` | 2026-12-24 | feat: persist model usage and aggregate daily token counts |
+| 139 | `6f0aa94` | 2026-12-24 | feat: track token usage across streaming tool calls |
+| 140 | `a3579b2` | 2026-12-24 | feat: expose daily usage and plan limits for the signed-in user |
+| 141 | `8178acd` | 2026-12-24 | updating field names |
+| 142 | `18dfac3` | 2026-12-24 | removing redundant access modifier |
+
+## Phase 17 · [Kubernetes preview infrastructure](README.md#phase-17)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 143 | `bcc4e0e` | 2026-12-26 | Adding Reverse Proxy Implementation for previews |
+| 144 | `7ee1d36` | 2026-12-26 | K8s deployments for preview service |
+| 145 | `e5dc03d` | 2026-12-27 | Moving bucket specific info to StorageConfig |
+
+[Phase 18](README.md#phase-18) details the deployment-service changes committed later at entry 148.
+
+## Phase 19 · [Frontend requests and CORS](README.md#phase-19)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 146 | `06459ca` | 2026-12-27 | Adding Cors Config for frontend. |
+
+## Phase 20 · [Stream completion and preview](README.md#phase-20)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 147 | `bc1c5e0` | 2026-12-27 | fix(ai): preserve generation context and await file persistence before ending stream |
+
+## Preview and repair follow-up commits
+
+These commits cover [file tools](README.md#phase-8), [repair event types](README.md#phase-16), [preview infrastructure](README.md#phase-17), [deployment reliability](README.md#phase-18), [runtime error reporting](README.md#phase-21) and [dependency refresh](README.md#phase-22). They appear here in commit order because several learning phases were developed together.
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 148 | `6321650` | 2026-12-27 | feat: add Kubernetes previews and automatic dependency refresh |
+| 149 | `6e58f3b` | 2026-12-27 | reverse proxy changes for capturing runtime erros during preview |
+| 150 | `b68ed54` | 2026-12-27 | path parsing moved to a private method |
+| 151 | `57585f5` | 2026-12-27 | reverse proxy code |
+| 152 | `9179b5e` | 2026-12-27 | added fabric8 and redis |
+| 153 | `24a6c3d` | 2026-12-27 | fix(ai): ensure HTTP preview compatibility |
+| 154 | `0a06c53` | 2026-12-27 | removed path cleaning as its handled already in File Service |
+| 155 | `d5ba52f` | 2026-12-27 | Updating ChatEvent type with a new event type |
+| 156 | `e3c6393` | 2026-12-27 | Updating ChatEvent entityand dto |
+| 157 | `0206cba` | 2026-12-28 | updating usage log variable name[ made explicit] |
+
+## Phase 23 · [Automatic build and repair](README.md#phase-23)
+
+| # | Commit | Date | Original subject |
+| ---: | --- | --- | --- |
+| 158 | `198c5ba` | 2026-12-29 | feat: configure preview domains and deployment authorization |
+| 159 | `7184295` | 2026-12-29 | feat(ai): add build error context and diagnostic tags |
+| 160 | `8c22411` | 2026-12-29 | feat(ai): automatically build and repair generated applications |
+| 161 | `c240dad` | 2026-12-29 | test: verify frontend CORS requests |
+
+The frontend's multiple-error alert, single history refresh, automatic preview and live Thought timing are documented in the guide. The frontend project lives outside this Git repository.

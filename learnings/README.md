@@ -2,8 +2,8 @@
 
 How a Spring Boot project API grew into a service that creates React projects, reads their source files and streams edits back to the user.
 
-**Snapshot** · 130 commits on `main` through `b7fc8bf` · 13 March – 20 December 2026, by Git author date.
-The [commit ledger](history.md) lists every commit in order. The chapters below explain the decisions behind them. Follow [one model request](#phase-11), then [diagnose timeouts and verify database writes](#phase-12). Phase 12 identifies settings that are still local.
+**Snapshot** · 156 commits through `e3c6393` · 13 March – 27 December 2026, by Git author date. Uncommitted follow-up changes are described in their relevant phases.
+The [commit ledger](history.md) lists the commits in order. Follow [one model request](#phase-11), [how we measure usage](#phase-16), and [how we deploy a preview safely](#phase-18).
 
 ## Reading map
 
@@ -16,14 +16,22 @@ The [commit ledger](history.md) lists every commit in order. The chapters below 
 | [5 · Streaming](#phase-5) | Turn a prompt into an SSE stream and parse complete files | 68–78 |
 | [6 · Storage](#phase-6) | Save metadata in PostgreSQL and content in MinIO | 79–92 |
 | [7 · Project initialization](#phase-7) | Seed a React starter and account for soft deletion | 93–101 |
-| [8 · File tools](#phase-8) | Give the model paths first and file contents on demand | 102–109 |
+| [8 · File tools](#phase-8) | Give the model paths first and file contents on demand | 102–109, 150, 154 |
 | [9 · Tool loop](#phase-9) | Resolve the provider 400 and stop losing tool results | 110–113 |
 | [10 · Prompt engineering](#phase-10) | Choose the workflow by user intent and connect progress to chat events | 114–116 |
 | [11 · Advisor order, caching and chat persistence](#phase-11) | Trace one file read through two model calls and save ordered events | 117–123 |
 | [12 · Streaming and database diagnostics](#phase-12) | Trace two timeouts, interpret cache metrics and verify JDBC batching | 124–126 |
 | [13 · Personal chat history](#phase-13) | Authorize project access, isolate each session and load ordered events | 127–128 |
 | [14 · How long did we wait for a reply?](#phase-14) | Measure the first text chunk and show the timing first in chat history | 129–130 |
-| [15 · Following concurrent requests](#phase-15) | See how requests stay separate and when to use a trace ID or generation ID | Local changes |
+| [15 · Following concurrent requests](#phase-15) | See how requests stay separate and when to use a trace ID or generation ID | 131–133 |
+| [16 · Telemetry and token usage](#phase-16) | Track usage per model call and understand cache reads and generation IDs | 134–142, 155–157 |
+| [17 · Kubernetes preview infrastructure](#phase-17) | Run the React app using a warm pod, MinIO, Redis and a reverse proxy | 143–145, 152, 158 |
+| [18 · Reliable deployment and build verification](#phase-18) | Claim pods safely, capture command errors and check Vite readiness | 148 |
+| [19 · Frontend requests and CORS](#phase-19) | Understand origins, preflight requests and the Vite development proxy | 146, 161 |
+| [20 · Stream completion and preview](#phase-20) | Render streamed events live and confirm persistence before deployment | 147, frontend changes |
+| [21 · Runtime errors inside the preview](#phase-21) | Collect browser errors and send them together for repair | 149, 151, 153, frontend changes |
+| [22 · Updating dependencies in a running preview](#phase-22) | Detect package.json changes, install only when necessary and reload Vite | 148 |
+| [23 · Automatic build and repair](#phase-23) | Verify deployment and repair once before completing the stream | 158–160 |
 
 For debugging, jump to [the HTTP 200 incident](#why-postman-showed-http-200-while-spring-security-logged-access-denied), [the repeated read](#why-the-same-file-was-read-again) or [the end-to-end exercise](#end-to-end-exercise).
 
@@ -56,9 +64,13 @@ sequenceDiagram
     end
     M-->>A: Generated text chunks
     A-->>U: SSE chunks
-    Note over A,U: Stream completion schedules a separate worker
+    Note over A,U: Model finishes; SSE stays open during persistence
     A->>S: Worker uploads generated content
     A->>D: Worker saves metadata and editor
+    A-->>U: SSE completes after the save
+    U->>A: Fetch chat history once
+    A->>D: Load saved messages and events
+    A-->>U: Confirm saved turn and enable Preview
 ```
 
 ## Phase 1
@@ -261,7 +273,7 @@ Destination key    101/src/main.tsx
 
 [ProjectServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/ProjectServiceImpl.java) lists objects recursively and copies each object server-side. Each metadata insert is flushed before the corresponding copy. An empty listing fails creation. A failure on the third copy can roll back the project, membership and metadata while leaving the first two objects in MinIO. No automatic cleanup is implemented. Generated edits in phase 6 use the opposite write order, uploading the content before saving metadata.
 
-**Fixed in `c767ffa`.** Restoring `substring` corrects new project keys. Existing objects retain their old keys. The original copy in `e08426e` used `substring`. In `d7def0f` it changed to `replaceFirst(REACT_TEMPLATE + "/", "")`. The [prefix constant](../src/main/java/com/Shubh/Projects/Prompt2App/config/MinioBucketConfig.java) already ends in a slash. This JShell example reproduces why a normal source key retains the template directory.
+**Fixed in `c767ffa`.** Restoring `substring` corrects new project keys. Existing objects retain their old keys. The original copy in `e08426e` used `substring`. In `d7def0f` it changed to `replaceFirst(REACT_TEMPLATE + "/", "")`. The [prefix constant](../src/main/java/com/Shubh/Projects/Prompt2App/config/StorageConfig.java) already ends in a slash. This JShell example reproduces why a normal source key retains the template directory.
 
 ```java
 String prefix = "prompt2app-react-starter-v1/";
@@ -318,13 +330,25 @@ Suppose the model requests three files and the second has disappeared since the 
 {"paths":["src/App.tsx","src/Old.tsx","src/index.css"]}
 ```
 
-1. The tool normalizes the first path, resolves its metadata in project 101 and reads the stored key.
+1. The tool passes the first path to the file service, which normalizes it, looks up its metadata in project 101 and reads the stored object from MinIO.
 2. A missing database row or MinIO `NoSuchKey` becomes `ResourceNotFoundException`. The per-file catch logs a warning and returns `File not found: src/Old.tsx`.
 3. The CSS file still gets read. An infrastructure failure escapes the catch.
 
 Without that local catch, the exception would abort the Java method before it returned the earlier results. The same service exception on an HTTP file request can reach [GlobalExceptionHandler](../src/main/java/com/Shubh/Projects/Prompt2App/errors/GlobalExceptionHandler.java) and produce 404. A tool call invokes Java directly and does not enter the file controller. The HTTP endpoint checks VIEW, while the generation entry point checks EDIT.
 
-**Path check.** The tool removes a leading slash. [FileController](../src/main/java/com/Shubh/Projects/Prompt2App/controller/FileController.java) passes its catch-all path directly to a service that currently uses exact equality. If the tool succeeds while HTTP returns 404, compare `/src/App.tsx` with `src/App.tsx` at the repository boundary.
+### Why do we normalize file paths and sanitize log messages separately?
+
+**Path normalization** makes reads and writes agree on the database key. Spring's `/{*path}` can capture `/src/App.tsx`, while the model typically requests `src/App.tsx`. [ProjectFileServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/ProjectFileServiceImpl.java) removes one leading slash if present. Passing `cleanPath` to the repository makes both requests look up `src/App.tsx`. Commits `b68ed54` and `0a06c53` moved normalization into one file-service method and removed the redundant cleanup in the LLM tool.
+
+**Log sanitization** keeps a missing-file warning on one line. Suppose the model supplies the Java string `"src/Old.tsx\r\nERROR Database unavailable"`. The carriage return (`\r`) and line feed (`\n`) can make the text after the filename look like a second log entry. This is called **log injection**. SLF4J's `{}` placeholders still preserve those characters.
+
+```java
+String logPath = path.replace('\r', '_').replace('\n', '_');
+log.warn("Read_Files missing file | projectId={} path={}", projectId, logPath);
+result.add("File not found: " + path);
+```
+
+The warning now contains `path=src/Old.tsx__ERROR Database unavailable` on one line. Each control character becomes one underscore. Java strings are immutable, so `path` still holds the exact input for the tool response. Using `logPath` for the database lookup could accidentally select a different file whose name contains real underscores.
 
 ## Phase 9
 
@@ -352,7 +376,28 @@ An intercepted request with a dummy key confirmed the `/v1/responses` path, `Rea
 
 ### Why the same file was read again
 
-**Failure 2 · Lost tool history.** The old advisor ran inside the tool loop and reconstructed the prompt with the first SYSTEM message and only USER messages. It dropped both the ASSISTANT request to call the tool and the TOOL reply containing the source. The model saw the original question again.
+**Failure 2 · Lost tool history.** Earlier, `ToolCallingAdvisor` was before `FileTreeAdvisor`. The first LLM `ChatResponse` contained a request to call `Read_Files("src/App.tsx")`. Spring AI executed the tool and constructed another `ChatClientRequest` containing:
+
+```text
+SYSTEM     System prompt
+USER       User prompt
+ASSISTANT  Tool call: Read_Files("src/App.tsx")
+TOOL       Actual contents of App.tsx
+```
+
+This new request passed through `FileTreeAdvisor` again because it sat inside the tool-calling loop. Our old implementation created a new message list and filtered messages to retain only the first `SYSTEM` message and all `USER` messages:
+
+```java
+Message systemMessage = incomingMessages.stream()
+        .filter(message -> message.getMessageType().equals(MessageType.SYSTEM))
+        .findFirst().orElse(null);
+
+List<Message> userMessages = incomingMessages.stream()
+        .filter(message -> message.getMessageType().equals(MessageType.USER))
+        .toList();
+```
+
+Consequently, it discarded both the `ASSISTANT` tool call and the `TOOL` result when rebuilding the prompt. The LLM requested the same file again. `request.mutate()` preserved the advisor context map, while the new prompt contained only the messages we had selected.
 
 ```mermaid
 flowchart LR
@@ -569,7 +614,19 @@ sequenceDiagram
     F-->>S: Forward chunks to the SSE pipeline
 ```
 
-Read the arrows back from OpenAI. The logger sees the tool request first. The tool advisor executes it in Java, then calls the downstream chain again. Returning through the outer advisor forwards the stream without re-entering its tree lookup. The diagram groups chunks by round for readability.
+Read the arrows back from OpenAI. The logger sees the tool request first. The tool advisor executes it in Java, then explicitly starts another model request through the downstream chain. That new request is why an advisor inside the loop executes again. Returning the response stream through the outer advisor does not call its `adviseStream()` method again. The diagram groups chunks by round for readability.
+
+### How should we order future advisors?
+
+Place an advisor that adds context once for the whole generation or repair request before `ToolCallingAdvisor`. Its augmented prompt becomes part of the conversation preserved during the subsequent model calls. An advisor that needs to observe each individual model call belongs after `ToolCallingAdvisor` so it participates in every tool round.
+
+| Position relative to `ToolCallingAdvisor` | Example | Reason |
+| --- | --- | --- |
+| Before | File tree, future build-error context | Add once and preserve the messages across tool calls |
+| Tool loop | ToolCallingAdvisor | Execute requested tools and invoke the model again |
+| After | TelemetryAdvisor | Capture usage separately for each model call ([phase 16](#phase-16)) |
+
+This makes `ToolCallingAdvisor` the boundary between once-per-request context augmentation and per-model-call processing. When adding messages in any advisor, copy the full incoming list so existing `ASSISTANT` and `TOOL` messages survive. In a future repair request, a fresh tree and build diagnostics should be added before entering the loop, and the tool results will be appended by Spring AI.
 
 ### How to debug a repeated read
 
@@ -814,7 +871,7 @@ The local initialization block is commented out. The referenced `db/chat-event-s
 
 ### 20 December · Read a personal chat in the right order
 
-Commit `786d536` added `GET /api/projects/{projectId}/chat`. This is a synchronous read of saved turns. A request made immediately after SSE completion can arrive before the [background worker](#from-streamed-text-to-ordered-chat-events) commits the latest turn.
+Commit `786d536` added `GET /api/projects/{projectId}/chat`. This is a synchronous read of saved turns from PostgreSQL. At that stage a request made immediately after SSE completion could arrive before the background worker saved the latest turn. [Phase 20](#phase-20) fixes this by waiting for persistence before completing SSE.
 
 ### Who can read which messages?
 
@@ -845,6 +902,22 @@ sequenceDiagram
 - **Project access.** [ChatServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/ChatServiceImpl.java) uses `@PreAuthorize("@security.canViewProject(#projectId)")`. The permission lookup requires membership, VIEW permission and an active project. Another controller calling the same Spring-managed service through its proxy gets the same check.
 - **Personal history.** The service gets the user ID from `AuthUtil`. It passes `new ChatSessionId(projectId, userId)` to `getReferenceById`. Hibernate can use that reference's key to filter messages without loading the session first. Obtaining the reference alone proves neither existence nor permission.
 - **Thread boundary.** This call runs on the authenticated request thread. A separately scheduled generation worker cannot assume that thread's security context follows it. Check authorization before scheduling and carry trusted identity into the worker.
+
+### Why collaborators have separate chat sessions
+
+The project files are shared among collaborators, but each user has their own private conversation. The composite key `(projectId, userId)` means that one user has one personal chat session per project. An editor or owner's first generation request creates the session if it does not exist. Subsequent requests reuse that same session and append messages to it.
+
+| Role | Read own saved chats | Send a new message | Read other users' chats |
+| --- | --- | --- | --- |
+| OWNER | Yes | Yes | No |
+| EDITOR | Yes | Yes | No |
+| VIEWER | Yes, if they have past chats | No | No |
+
+A viewer who has never been an editor or owner of that project normally has an empty chat history. Sending a new message requires `canEditProject`, while reading personal history requires `canViewProject`. This keeps each collaborator's prompts private while allowing authorized editors to work on the same source files.
+
+### Chat history and chat memory
+
+Chat history is already implemented. The frontend loads previous messages and their events from PostgreSQL when it opens a project. Chat memory is still pending. The LLM currently receives the new user request, system prompt, file tree and any files it requests using tools. We still need to retrieve relevant previous messages and include them in subsequent model requests so the AI can understand conversational references and follow-up instructions.
 
 ### Why use LEFT JOIN FETCH with a read-only transaction?
 
@@ -896,7 +969,7 @@ Session (101, 9) → no messages
 
 Each lookup issued one joined history query. The test bypassed HTTP and method security. The third case checks a missing session only.
 
-**Open issue at `786d536`.** The controller, service interface, implementation and [ChatMapper](../src/main/java/com/Shubh/Projects/Prompt2App/mapper/ChatMapper.java) import Spring AI's `org.springframework.ai.chat.model.ChatResponse`. The application defines its own [ChatResponse record](../src/main/java/com/Shubh/Projects/Prompt2App/dto/chat/ChatResponse.java). Compilation succeeded, but the generated `ChatMapperImpl` built a Spring AI response without copying any message fields. If the SQL looks right but the response lacks content, inspect the generated mapper before changing the query.
+**Issue solved in phase 16.** At `786d536`, the chat controller, service and mapper imported Spring AI's `ChatResponse`. The generated mapper returned a model response without copying the chat message fields. We corrected the imports in `791438d` to use our own [ChatResponse record](../src/main/java/com/Shubh/Projects/Prompt2App/dto/chat/ChatResponse.java). If the SQL returns the right rows but the response lacks content, inspect the generated mapper before changing the query.
 
 For an end-to-end check, use two authorized accounts with different prompts in one project. Verify that each sees only its own messages, that USER entries survive with empty event lists, and that assistant events arrive in order. Also check that a nonmember is denied before history retrieval. These endpoint checks remain pending.
 
@@ -922,11 +995,22 @@ The timer starts just before building the AI request. It includes any wait befor
 
 ### How do we remember the first chunk?
 
-Reactor calls `doOnNext` for every text chunk. If we updated the timer every time, the last chunk would overwrite the first measurement. We need to record the answer once and keep it until `doOnComplete` runs.
+Reactor calls `doOnNext` for every text chunk. If we updated the timer every time, the last chunk would overwrite the first measurement. We record it once and use it when saving the chat.
 
-The tutorial did this with `AtomicReference<Long>`. It saved the clock reading when the first text arrived and subtracted the start time later. Our version uses `System.nanoTime()` to measure elapsed time, so adjusting the system clock won't change the result. We store the elapsed time directly in an `AtomicLong`.
+The tutorial used `AtomicReference<Long>` to store the clock reading at the first chunk. Our version measures the elapsed time directly. We use `System.nanoTime()` because `System.currentTimeMillis()` can jump when the system clock changes. We convert the difference to milliseconds for logging and store it in `AtomicLong firstTextMillis`.
 
-Think of `-1` as “still waiting.” When the first non-empty chunk arrives, `compareAndSet(-1L, elapsedNanos)` means “write this value only if the timer still says -1.” Later chunks leave it alone. Even a whitespace-only chunk counts because the code checks whether the text is empty.
+```java
+long startNanos = System.nanoTime();
+AtomicLong firstTextMillis = new AtomicLong(-1L);
+
+// Inside doOnNext when the first non-empty chunk arrives:
+firstTextMillis.compareAndSet(-1L,
+        elapsedMillis(startNanos));
+```
+
+Think of `-1` as “still waiting.” `compareAndSet` writes the elapsed milliseconds only if the timer still says -1. Later chunks leave it alone. Even a whitespace-only chunk counts because the code checks whether the text is empty. Calling `firstTextMillis.get()` retrieves the recorded number.
+
+`elapsedMillis(startNanos)` converts the `nanoTime` difference to milliseconds. When we save the chat, `Duration.ofMillis(Math.max(0L, firstTextMillis.get()))` creates a duration in the same unit and handles the initial `-1` value. For example, a value of `3000` becomes three seconds.
 
 ### Why can't we just use a local long?
 
@@ -1005,7 +1089,7 @@ We first generated a UUID and passed it through the advisor context, tool constr
 | Span ID | Which individual operation within that trace produced this log? Several lines can share one span. |
 | Generation ID | Which saved generation should the app show, retry or resume across separate HTTP requests? |
 
-For today's one-request generation flow, searching by trace ID is enough for debugging. If the app later offers a “resume generation” button, store a generation ID with the job. A retry could start a new trace while referring to the same job. Always check the user's permission before looking up that job.
+At this stage, searching by trace ID was sufficient for debugging one generation request. In [phase 16](#phase-16), we restored a generation ID for grouping token usage and preparing for repairs across separate requests. A retry can start a new trace while referring to the same generation. Always check the user's permission before looking up that generation.
 
 ### What happens when the thread changes?
 
@@ -1016,6 +1100,1222 @@ The local [YAML configuration](../src/main/resources/application.yaml) sets `spr
 **What we verified.** Two simulated Spring MVC requests with a mocked AI model had different trace IDs. The first kept its ID through the file tree lookup, a real `Read_Files` tool invocation against mocked storage, streaming and the background save callback. The second kept its own ID. The overlapping tabs above are an illustration. The check ran the requests one after the other.
 
 **What tracing cannot prevent.** Both workers in the diagram can still write to `101/src/App.tsx`. If each reads the same original file, the last save can erase the other edit. The traces help explain what happened. Preventing that conflict would require a separate rule, such as allowing only one active generation per project or checking the file version before saving.
+
+## Phase 16
+
+### 24–27 December · How do we measure the LLM's work?
+
+We want to know how many tokens a generation consumes, why repeated file reads increase cost and whether the model reuses a cached prompt. This also gives us a baseline for comparing context strategies in our research prototype.
+
+`791438d` fixed the chat history DTO issue described in [phase 13](#phase-13). `9a4e4ae` added event token estimates. `764655c`, `6f0aa94` and `a3579b2` added model usage rows, a telemetry advisor and daily usage responses.
+
+### How are we counting tokens?
+
+There are three places where we store token information. Each answers a different question.
+
+| Entity | How tokens are calculated | What we use them for |
+| --- | --- | --- |
+| `ChatEvent` | Local tokenizer estimate for the event's content | Show how much text or code an event contains |
+| `ChatMessage` | Provider-reported input or output summed across the completed calls in that attempt | Display the usage associated with the chat turn |
+| `UsageLog` | Provider-reported usage for one model call | Measure consumption, caching and research metrics |
+
+[LLMResponseParser](../src/main/java/com/Shubh/Projects/Prompt2App/llm/LLMResponseParser.java) uses the JTokkit tokenizer and the `O200K_BASE` encoding.
+
+```java
+event.setTokensUsed(ENCODING.countTokensOrdinary(event.getContent()));
+```
+
+For example, the body of `<file path="src/App.tsx">Hello</file>` is `Hello`. The estimate counts tokens in that body. The tags, file path, system prompt, tool parameters and previous conversation can also consume tokens in the actual model call. Some providers include reasoning in their reported output usage. A locally created `THOUGHT` event uses zero tokens.
+
+Use `UsageLog` when calculating the total amount of model usage. Adding event estimates to the reported total would count some of the same text twice.
+
+### Why do we get multiple usage rows for one generation?
+
+Suppose the user asks to modify `src/App.tsx`. The model first requests its contents. Spring AI runs the tool and sends another request containing the result. We now have two model calls, even though the browser sent one chat request.
+
+```mermaid
+sequenceDiagram
+    participant U as User
+    participant F as FileTreeAdvisor
+    participant T as ToolCallingAdvisor
+    participant A as TelemetryAdvisor
+    participant M as Model
+    participant DB as PostgreSQL
+    U->>F: Generate or edit application
+    F->>T: Prompt with file tree
+    T->>A: First model call
+    A->>M: Prompt and available tools
+    M-->>A: Text, tool request and usage
+    A->>DB: Save usage row 1
+    A-->>T: Complete round
+    T->>T: Execute Read_Files
+    T->>A: Second model call including tool result
+    A->>M: Updated conversation
+    M-->>A: Generated files and usage
+    A->>DB: Save usage row 2
+    A-->>T: Complete round
+    T-->>U: Final streamed response
+```
+
+We create [TelemetryAdvisor](../src/main/java/com/Shubh/Projects/Prompt2App/llm/advisors/TelemetryAdvisor.java) inside the service for each generation attempt. Its order is `ToolCallingAdvisor.DEFAULT_ORDER + 1`, so it runs inside the tool loop. The file tree advisor runs once at the start (originally `DEFAULT_ORDER - 1`, now `-2` to leave room for the build-error advisor in [phase 23](#phase-23)).
+
+If we collected usage only from the outer `Flux<String>`, some metadata-only chunks would already have been discarded by `mapNotNull`. The outer response can also contain combined usage from the tool loop. Measuring inside the loop gives us a separate row for each model call.
+
+### When do streamed chunks contain token usage?
+
+With our OpenAI Responses API configuration, Spring AI 2.1.1 attaches the usage totals to the terminal chunk of each model call. We checked its `ResponsesStreamAssembler` implementation. Regular text and tool-call chunks contain `EmptyUsage`. A terminal chunk may have no visible text, which is why the telemetry advisor must see it before we convert the stream to strings.
+
+`capture()` runs for each chunk. It skips missing usage and updates the same `UsageLog` builder whenever usage is present. For other providers, the way we collect usage depends on what their values represent.
+
+| Usage reported across chunks | Meaning | Correct calculation |
+| --- | --- | --- |
+| Missing, missing, 300 | Final total | Keep 300 |
+| 100, 200, 300 | Running total (cumulative snapshot) | Keep 300 |
+| 100, 50, 150 | New tokens (incremental deltas) | Sum to 300 |
+
+Our builder keeps the latest reported snapshot. Summing cumulative snapshots would count the same tokens multiple times. The existing code handles the first two patterns when each snapshot contains the full totals. If a future provider reports token deltas or only some fields at a time, we will need to check its usage semantics, accumulate deltas correctly and preserve earlier known fields when later fields are missing. An unavailable measurement stays null.
+
+### How do we add usage across tool calls?
+
+Each advisor has its own `totalTokens` field. `completed()` runs after a successful model call, so the first call enters the `if` block and later calls enter the `else` block.
+
+| Model invocation | Input tokens | Output tokens | Running attempt total (input / output) |
+| --- | ---: | ---: | --- |
+| Initial request | 2,500 | 100 | 2,500 / 100 |
+| Request after Read_Files | 3,500 | 2,000 | 6,000 / 2,100 |
+
+We add each completed call once. The chat-save worker later calls `messageTokens()` to read the totals. If any call has missing input or output usage, the corresponding total stays null to reflect the missing data. Actual usage for failed or cancelled calls is kept separately in their usage rows when available.
+
+Both methods are `synchronized` because they access the same mutable totals. The lock belongs to the individual advisor instance. It prevents overlapping read/write operations and makes updates visible across threads. The current tool loop is sequential, and the chat save follows completion, so the lock is extra protection against concurrent access. It is released when `completed()` returns the `Mono`, before the database write runs.
+
+### Why do we use `Flux.usingWhen()`?
+
+`TelemetryService.record()` returns a `Mono<Void>`. A Reactor publisher is lazy. Returning it from a `doOnComplete` callback without subscribing would leave the database write unexecuted.
+
+`usingWhen` allows us to start a model stream, collect metadata in a builder and run a cleanup publisher when the stream ends. Think of `Mono.just(usageLog).flatMap(telemetryService::record)` as a simple example of composing an asynchronous save: the operator subscribes to the Mono returned by the lambda. `usingWhen` applies that idea to a resource lifecycle, with separate callbacks for completion, failure and cancellation.
+
+```mermaid
+flowchart TD
+    A[Subscribe to a model round] --> B[Create UsageLog builder and increment order]
+    B --> C[Observe incoming ChatResponse chunks]
+    C --> D{How did this round end?}
+    D -->|Complete| E[Save COMPLETED row]
+    D -->|Error| F[Save FAILED row]
+    D -->|Cancel| G[Save CANCELLED row]
+    E --> H[Forward completion]
+    F --> I[Forward original error]
+    G --> J[Clean up after cancellation]
+```
+
+The five parameters describe when to run each publisher.
+
+| Parameter | What it does in our advisor |
+| --- | --- |
+| Resource supplier | Creates a new builder when a model round is subscribed to |
+| Resource closure | Starts the model stream and captures metadata from its chunks |
+| Async complete | Adds the completed call's totals and saves the row |
+| Async error | Saves a failed row with any usage received so far |
+| Async cancel | Saves a cancelled row when the subscriber disconnects or stops the stream |
+
+`usingWhen()` coordinates the publishers. The callbacks run as Reactor receives their signals and may run on the same thread or different threads depending on the schedulers. On normal completion or error, it waits for the cleanup publisher before forwarding the terminal signal. On cancellation, the cleanup can finish independently because the downstream subscriber has already cancelled.
+
+We therefore have two different completion milestones. Each individual model stream ends and attempts to save its usage. After the tool loop has completed all its model calls, the outer generation stream ends and `concatWith()` starts saving the chat and generated files. The outer `doOnCancel()` can log the client disconnection before cancellation reaches the active telemetry advisor, which then attempts to save a cancelled usage row. If the chat-save phase has already started, the model rounds have already completed.
+
+### Why does TelemetryService use `then()`?
+
+```java
+return Mono.fromRunnable(() -> usageLogRepository.save(usageLog))
+        .subscribeOn(Schedulers.boundedElastic())
+        .doOnError(error -> log.error("Usage write failed", error))
+        .onErrorComplete()
+        .then();
+```
+
+| Operator | What it does |
+| --- | --- |
+| `fromRunnable()` | Wraps the database save so it runs on subscription. It emits no data. |
+| `subscribeOn(boundedElastic())` | Runs the blocking JPA write on a worker thread. |
+| `doOnError()` | Logs the database exception. |
+| `onErrorComplete()` | Changes a database error into a normal completion signal. |
+| `then()` | Waits for the upstream operation and returns `Mono<Void>`. |
+
+For example, `Mono.just("saved").then()` discards the string and completes with no value. Here `fromRunnable()` is already empty, so `then()` mainly makes the completion-only type explicit. Using `Mono.<Void>fromRunnable(...)` would also work without `then()`. The thread remains determined by the publisher and scheduler.
+
+We allow generation to continue if the telemetry database write fails. The error is logged, and the usage row may be missing. A failed model call still propagates its original error after the cleanup attempt. We avoid retrying a paid model request just to save its usage record.
+
+### What does the generation ID achieve?
+
+We have three IDs in `usage_logs`.
+
+| ID | Purpose |
+| --- | --- |
+| `generationId` | Groups calls belonging to the same application generation and its eventual repairs |
+| `traceId` | Finds logs from a particular request and its operation spans |
+| `responseId` | Identifies the provider's particular model response |
+
+The same generation and trace IDs appeared in several rows when we inspected the database. That was expected. `new AtomicInteger()` starts at zero, and the advisor calls `incrementAndGet()` when each model round starts. This gives the first row invocation order 1, the next row 2, and so on. Each row also has its own provider response ID when reported.
+
+Originally `TelemetryAdvisor` created its own generation ID and invocation counter. In `bc1c5e0`, `AIGenerationServiceImpl` began creating both and passing them to the advisor. A future repair advisor can reuse the ID and counter while receiving a different trace ID. Its token totals start fresh for that repair attempt.
+
+```mermaid
+flowchart TD
+    G[Generation ID G1] --> T1[Trace A: initial chat request]
+    G --> T2[Trace B: later repair request]
+    T1 --> C1[Model call 1: read tools]
+    T1 --> C2[Model call 2: generate code]
+    T2 --> C3[Model call 3: repair code]
+    T2 --> C4[Model call 4: further edit]
+```
+
+The diagram shows the intended grouping across separate requests. The counter is currently an `AtomicInteger` in memory. The automatic build repair in [phase 23](#phase-23) happens within the original HTTP request and can reuse that same object. A separate runtime repair request cannot recover the counter. Persistent generation state, an authorized generation ID from the frontend and a safe way to allocate the next invocation number remain necessary for repairs across requests. For evaluation, the stable generation ID lets us sum initial generation and subsequent repair tokens to calculate tokens consumed until a successful deployment.
+
+The unique constraint on `(generation_id, invocation_order)` helps prevent two usage rows being recorded with the same position. Advisor context is a Java map passed along the advisor chain. It can carry identifiers for server-side work. The model only receives context that our code adds to its messages or tool results.
+
+### What did our cache-read metrics tell us?
+
+From the two model calls for one generation observed on 24 December, the numbers were as follows.
+
+| Invocation | Prompt tokens | Completion tokens | Cached input | Cache reads / input |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 2,509 | 97 | 0 | 0% |
+| 2 | 3,610 | 2,631 | 2,497 | 69.2% |
+
+The whole generation used 6,119 input tokens, 2,728 output tokens and 2,497 cached input tokens. Its cache-read ratio is `2497 / 6119 = 40.8%`. Cached tokens are already part of the prompt token count. Cache writes represent a prefix prepared for possible reuse. Do not add either cache count to the total token consumption.
+
+An unavailable cached-token measurement is stored as null. A value of zero means the provider reported no cached tokens. To calculate an aggregate cache ratio, sum cached tokens and prompt tokens over the same calls where both measurements are present. This prevents missing values from looking like cache misses.
+
+We use a Spring Data interface projection in [UsageLogRepository](../src/main/java/com/Shubh/Projects/Prompt2App/repository/UsageLogRepository.java) to return the aggregate values without fetching every `UsageLog` entity. The current `/api/usage/today` endpoint gets the signed-in user from `AuthUtil` and optionally filters by project. The daily range is UTC midnight inclusive to the next midnight exclusive. Soft-deleted projects still count towards token usage, since their earlier model calls consumed tokens.
+
+Read-only query for inspecting one generation (replace the example ID).
+
+```sql
+SELECT invocation_order, response_id, prompt_tokens, completion_tokens,
+       cached_tokens, cache_write_tokens, status, trace_id
+FROM usage_logs
+WHERE generation_id = '00000000-0000-0000-0000-000000000000'
+ORDER BY invocation_order;
+```
+
+For a Grafana experiment we can use PostgreSQL as a data source and compare prompt tokens, cache ratios, call counts and build success rates. TTFT and deployment stage durations are currently in logs. Persistent generation duration, tool-read counts, build outcomes and dashboards still need to be added. A cache-read ratio from OpenAI measures reported prompt reuse. Direct GPU memory and KV-cache eviction experiments would require a controllable inference server such as vLLM.
+
+### Debugging the next streaming failure
+
+On 24 December, the first text appeared about 3.7 seconds after generation began. About 152 seconds after the start, Spring AI logged `Aggregation Error`. The shown log ended before the exception's stack trace. It did not establish whether the cause was a rate limit, a transport failure or something else. It also showed `files=0` from the file tree advisor, although the project normally starts with a React template. We should check PostgreSQL file metadata and MinIO before assuming the model has the starter files.
+
+`SimpleLoggerAdvisor` was already attached in `AIChatConfig`. The framework log level was `INFO`, so its `DEBUG` request and response messages were hidden. For local debugging we can enable only that advisor with:
+
+```yaml
+logging:
+  level:
+    org.springframework.ai.chat.client.advisor.SimpleLoggerAdvisor: DEBUG
+```
+
+Setting `org.springframework.ai: DEBUG` also includes other Spring AI debug logs. Debug logs can contain full prompts, tool results and generated source. Use them only where that content is appropriate to log. The logger may never print the final aggregated response if the stream fails before completion.
+
+We simplified `doOnError` in the service to log `error` as the final SLF4J argument. This prints the full stack trace and nested causes. Check for the actual exception, such as HTTP 429 for rate limiting or an I/O timeout. Inspect the `FAILED` or `CANCELLED` usage rows and the provider response ID if it was available. The failure can happen after the browser already received HTTP 200 and some text.
+
+### Preparing chat events for repairs
+
+`MessageRole` describes who sent a message. A build error or repair describes what occurred during a generation. Commit `d5ba52f` adds `BUILD_ERROR` and `REPAIR` to `ChatEventType`, and `e3c6393` documents how the event and DTO fields can hold error paths and repair details. The execution and repair services will create these events. Browser runtime errors are handled in [phase 21](#phase-21). Existing `<message>`, `<file>` and `<tool>` parsing stays the same.
+
+`@Enumerated(EnumType.STRING)` saves enum names as strings. Hibernate can add a PostgreSQL `CHECK` constraint containing the allowed enum values when it creates the table. Hibernate 7.2.4's schema updater checks column type and length but does not reconcile an existing check constraint just because Java enum constants changed. Check the database before storing the new types:
+
+```sql
+SELECT conname, pg_get_constraintdef(oid)
+FROM pg_constraint
+WHERE conrelid = 'chat_events'::regclass AND contype = 'c';
+```
+
+If the existing constraint lists only the original four event types, migrate the constraint to include the new values while retaining the existing rows. A fresh database gets the new allowed values when Hibernate creates the table. No migration has been run as part of this change.
+
+## Phase 17
+
+### 26–27 December · Turning stored source files into a live preview
+
+Until now, the generation service wrote React files to MinIO. The user could inspect or download them, but we needed an environment where the application actually runs. `bcc4e0e` added the Node.js reverse proxy, and `7ee1d36` added the Kubernetes manifests. `e5dc03d` moved MinIO bucket names into `StorageConfig` to keep storage settings together.
+
+The preview manifests under [k8s/dev](../k8s/dev/) define our local development setup. Commit `9179b5e` adds the Fabric8 and Redis dependencies. Spring Boot uses Fabric8 to communicate with Kubernetes, and Redis stores which preview pod serves each project.
+
+```mermaid
+flowchart TD
+    B[Spring Boot] -->|Kubernetes API| P[Assign preview Pod]
+    B -->|Save route| R[(Redis)]
+    M[(MinIO)] --> S
+    subgraph PREVIEW[Preview Pod for project 3]
+        S[Syncer container] --> V[Shared workspace /app]
+        V --> N[Node.js runner and Vite]
+    end
+    P --> S
+    U[Browser] --> X[Node.js reverse proxy]
+    X -->|Look up hostname| R
+    X -->|HTTP and WebSocket traffic| N
+```
+
+### Why do we have two containers in a pod?
+
+A container is an environment with an image, its own root filesystem and processes. The pod is the Kubernetes unit that groups our two containers. They share the pod's network and can mount a common volume.
+
+| Container | What is installed | What it does |
+| --- | --- | --- |
+| `syncer` | MinIO command-line client `mc` and shell utilities | Copy the project's files from MinIO and keep them updated |
+| `preview` | Node.js, npm and pnpm | Install React dependencies, check builds and serve Vite |
+
+Both containers mount the same `emptyDir` volume at `/app`. When the syncer writes `/app/src/App.tsx`, the runner can read that exact file. Each preview pod has its own workspace. The workspace survives an individual container restart and is removed when the pod is deleted. MinIO stores the persistent source.
+
+We also mount a node-local `hostPath` at `/pnpm-store` in the runner. pnpm can reuse downloaded package content from the same node's cache. Each project still has its own `node_modules` and local lockfile. This store can survive pod deletion. In Kind, the Kubernetes node is itself a Docker container, so the host path belongs to that node. The shared writable cache is for development; isolating untrusted customer code is separate work before production.
+
+### What is the warm pool?
+
+Our [preview-pods.yml](../k8s/dev/preview-pods.yml) Deployment asks Kubernetes for two idle preview pods. Each container stays alive using `sleep infinity` while waiting for a project to be assigned. The runner first installs pnpm. The readiness probe checks that pnpm is available.
+
+When the user clicks Preview, Spring Boot claims an already initialized pod. Changing the `status` label to `busy` removes that pod from the idle selector. The ReplicaSet can create another idle pod to maintain the pool. This saves the user from waiting for the initial container creation and pnpm installation. The project's own dependency installation and build still need to run.
+
+### How do MinIO, Redis and the reverse proxy communicate?
+
+MinIO runs outside the Kubernetes cluster in Docker. An `ExternalName` service creates the DNS alias `minio-service` for `host.docker.internal`. The MinIO CLI connects on port 9000. The service just resolves a hostname; Docker's port mapping makes the external container reachable.
+
+After the preview is ready, Spring Boot writes a routing entry to Redis.
+
+```text
+route:project-3.app.domain.com = 10.244.0.7:5173
+```
+
+The Node.js [reverse proxy](../proxy/index.js) reads the `Host` header to identify the project, looks up the hostname in Redis, forwards the request to Vite and sends its response back to the browser. It also forwards WebSocket upgrades, which Vite uses for hot module replacement (HMR).
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant X as Reverse Proxy
+    participant R as Redis
+    participant V as Vite in the preview Pod
+    B->>X: GET project-3.app.domain.com:8090
+    X->>R: GET route:project-3.app.domain.com
+    R-->>X: 10.244.0.7:5173
+    X->>V: Forward HTTP request
+    V-->>X: Application response
+    X-->>B: Return response
+    B->>X: WebSocket upgrade for HMR
+    X->>R: Find current pod
+    X->>V: Forward WebSocket connection
+    V-->>X: File update notifications
+    X-->>B: Forward WebSocket updates
+```
+
+Earlier in local development, a hostname entry in `/etc/hosts` resolved each project domain to `127.0.0.1`. We now use `preview.domain: localhost` in `application.yaml`. For example, `http://project-3.localhost:8090` resolves to the local machine in modern browsers, so we can create new projects without adding host entries. A port-forward from the reverse proxy Service's port 80 to local port 8090 still provides access to the proxy. In deployment, the `PREVIEW_DOMAIN` environment variable can override the backend setting and `VITE_PREVIEW_DOMAIN` can configure the matching frontend preview hostname. We would need wildcard DNS and an external load balancer for the deployed domain. There is no need to create a separate Kubernetes Service for each project while the proxy can reach the assigned pod directly.
+
+Why did we make this change? Every new project used to require another manual `/etc/hosts` entry, because that file maps individual hostnames and does not support wildcard entries. With `.localhost`, a new project can immediately use its own hostname. All these hostnames resolve to the same local reverse proxy, but the HTTP `Host` header still identifies the project, allowing the proxy to look up the correct Redis route. For example, `project-3.localhost` and `project-4.localhost` reach the same proxy port and are forwarded to their respective pods. Existing previews must be deployed again once after changing the domain so their new route keys are registered.
+
+### What do `localhost` and `0.0.0.0` mean here?
+
+Containers in the same pod share a network namespace. Our typical pod has these two interfaces.
+
+| Interface | Example IP | Purpose |
+| --- | --- | --- |
+| `lo` (loopback) | `127.0.0.1` | Communication within the pod |
+| `eth0` | `10.244.0.7` | Communication through the pod's network |
+
+The actual pod IP is assigned by Kubernetes. Both the syncer and runner can reach an application listening on the pod's localhost. The reverse proxy runs in a different pod, so it must connect to `10.244.0.7:5173` in this example.
+
+| How Vite binds | Request to `127.0.0.1:5173` inside pod | Request to pod IP on port 5173 |
+| --- | --- | --- |
+| `--host 127.0.0.1` | Works | Fails |
+| `--host 10.244.0.7` | Fails | Works |
+| `--host 0.0.0.0` | Works | Works |
+
+`0.0.0.0` is a wildcard binding address. It asks Linux to accept connections on that port through every local IPv4 interface. It works with addresses assigned to the pod, and the reverse proxy still connects to the real pod IP. The table describes binding behavior and assumes networking rules permit the connection. See [Vite's host configuration](https://vite.dev/config/server-options#server-host).
+
+### Linux commands used by our preview service
+
+#### How does Kubernetes execute a command?
+
+Our Java service uses `execCommand()` to run a program inside an already running container. The Kubernetes API receives a command array. Its first element names the executable and the remaining elements contain arguments for that executable.
+
+For a simple command such as `sha256sum /app/package.json`, we can pass `"sha256sum", "/app/package.json"` directly. Linux starts `sha256sum` and passes the file path as its argument.
+
+If we want to redirect its output into a file, we need a shell to interpret the `>` operator. We pass `"sh", "-c", "sha256sum /app/package.json > /tmp/hash.txt"`. The shell reads the entire command string, sets up the output redirection and starts `sha256sum`. The shell also understands conditions such as `if` and `&&`, variable substitution and the background operator `&`.
+
+```mermaid
+flowchart TD
+    J[Java execCommand] --> K[Kubernetes exec API]
+    K --> Q{Does the command use shell syntax?}
+    Q -->|No| D[Start sha256sum with file path argument]
+    Q -->|Yes| S[Start sh -c with a command string]
+    S --> O[Shell interprets operators and redirection]
+    O --> P[Start the requested program]
+    D --> R[Return output and exit code]
+    P --> R
+```
+
+Passing `>` directly as another argument to an executable would leave the program to interpret that literal argument. It would not automatically redirect output. That is why our hash command runs directly, while the condition that checks the installed hash and the background Vite launch use `sh -c`.
+
+#### What happens when we start a background process?
+
+The syncer mirrors the project into the shared workspace. The paths are an example for project 3.
+
+```bash
+mc mirror --overwrite minio/projects/3/ /app/
+nohup mc mirror --overwrite --watch minio/projects/3/ /app/ </dev/null > /app/sync.log 2>&1 &
+```
+
+The first command copies files. The watcher keeps running and synchronizes changes made in MinIO. Vite sees changes in `/app` and can update the browser through HMR.
+
+| Shell syntax | Meaning |
+| --- | --- |
+| `sh -c "command"` | Run the command string through a shell, which understands operators and redirections |
+| `&&` | Execute the next command only if the preceding command succeeds |
+| `nohup` | Let a process ignore the hangup signal when the launching shell disconnects |
+| `</dev/null` | Connect standard input to an empty source, so the background command does not need terminal input |
+| `> /app/dev.log` | Write standard output to the specified file, replacing its previous contents |
+| `2>&1` | Send standard error to the same destination as standard output |
+| `&` | Start the command in the background so the shell can return |
+
+Linux uses descriptor `0` for input, `1` for normal output (`stdout`) and `2` for error output (`stderr`). These streams are independent. A process can print diagnostics to either stdout or stderr.
+
+When launching Vite or the MinIO watcher, we want the process to keep working after the exec connection closes. Vite listens for browser HTTP requests and watches the project files for changes. Its terminal shortcuts are optional, so its normal operation can continue without keyboard input. Redirecting stdin with `</dev/null` gives the process an empty input stream that returns end-of-file (EOF) immediately if read, without waiting for someone to type into the terminal. If a process actually needs input, this redirection would leave it without that input.
+
+```mermaid
+flowchart LR
+    I["/dev/null"] -->|stdin 0| V[Background Vite process]
+    V -->|stdout 1| L["/app/dev.log"]
+    V -->|stderr 2| L
+```
+
+The shell processes `> /app/dev.log` before `2>&1`, so descriptor 2 uses the same destination as descriptor 1. The final `&` is a separate operator that starts the program in the background. The shell can return to Java while Vite keeps serving requests.
+
+In the earlier service we used `npm run dev -- --host 0.0.0.0 --port 5173`. The first standalone `--` tells npm to pass the following options to the script in `package.json`. If the `dev` script says `vite`, Vite receives `--host` and `--port`. See [npm run-script](https://docs.npmjs.com/cli/v9/commands/npm-run-script/).
+
+The local deployment changes use `pnpm run dev --host 0.0.0.0 --port 5173 --strictPort`. pnpm passes arguments after the script name to that script. `--strictPort` makes the process fail if its requested port is taken. Redis routes always target port 5173, so silently moving to another port would break the preview.
+
+## Phase 18
+
+### 27 December · Making the deployment service reliable
+
+The original [KubernetesDeploymentService](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/KubernetesDeploymentService.java) could assign a pod, start synchronization, launch Vite and register a route. We noticed several problems when thinking through concurrent requests and build failures. Commit `6321650` contains the deployment and dependency refresh improvements.
+
+| Earlier implementation | Current implementation |
+| --- | --- |
+| Authenticated deployment endpoint without a project permission check | `@PreAuthorize` requires project edit permission, preparing for eventual automatic code repair |
+| Two requests could deploy the same project | Redis deployment lock for each project |
+| Select first idle pod and edit its labels unconditionally | Select a ready idle pod and use Kubernetes resource version to claim it |
+| Reuse any assigned Running pod and return its URL | Check Vite, replace a stale pod, synchronize and verify the project again |
+| Run `npm install` and Vite in one background command list | Use the pnpm store and wait for dependency installation, TypeScript check and build |
+| Wait for WebSocket closure and discard output | Wait for the actual exit code and capture stdout and stderr |
+| Sleep for 500 ms before returning the preview URL | Poll Vite before registering the route |
+| Log deployment success unconditionally after commands were launched | Log actual command results, stage durations, total duration and deployment failures |
+
+```mermaid
+flowchart TD
+    A[User clicks Preview] --> B[Check project edit permission]
+    B --> C{Acquire project lock?}
+    C -->|No| D[Return HTTP 409]
+    C -->|Yes| E{Existing pod responds on its IP?}
+    E -->|Yes| F[Reuse pod]
+    E -->|No| G[Remove stale preview if present]
+    G --> H[Claim a ready idle pod]
+    F --> I[Sync project files]
+    H --> I
+    I --> J[Install dependencies]
+    J --> K[TypeScript check and build]
+    K -->|Failure| L[Capture command diagnostics and handle failure]
+    K -->|Success| M[Start watcher and Vite for a new pod]
+    M --> N{Vite responds?}
+    N -->|No| L
+    N -->|Yes| O[Register route and return preview URL]
+    L --> P[Release project lock]
+    O --> P
+```
+
+### Can viewers use Preview?
+
+The deploy endpoint requires edit permission because it can synchronize files, rebuild the app and eventually trigger automatic code repairs. Owners and editors can click Run Preview, while viewers cannot call that endpoint successfully. A viewer can still open an existing reachable preview URL while its Redis route is active. The reverse proxy currently forwards requests based on the hostname and does not check project membership. Private preview authorization is future work. For now, we keep the current behavior.
+
+### Why do we need two kinds of concurrency control?
+
+Spring Boot handles multiple HTTP requests concurrently even if we run just one instance. We could use an in-memory per-project lock in that setup. A Redis lock lets different Spring Boot instances share the same rule: only one deployment at a time for a given project. Kubernetes optimistic concurrency control solves a separate problem: two different projects trying to claim the same idle pod.
+
+#### Problem 1. Two requests deploy the same project
+
+```mermaid
+sequenceDiagram
+    participant A as Request A (project 3)
+    participant B as Request B (project 3)
+    participant R as Redis
+    A->>R: Create lock if absent (owner A)
+    R-->>A: Success
+    B->>R: Create same lock if absent (owner B)
+    R-->>B: Key already exists
+    Note over B: Return 409, deployment in progress
+    A->>A: Claim pod, sync, install, verify and start preview
+    A->>R: Release lock if owner is A
+    R-->>A: Deleted
+```
+
+Think of Redis as a key-value store shared by our Spring Boot instances. The Redis key is `lock:deploy:project:3`, which identifies the project being deployed. Its value is a unique UUID generated for the request that owns this lock. `setIfAbsent(key, owner, LOCK_TTL)` performs the set-if-missing and expiration atomically. A deployment for a different project can acquire its own key and proceed concurrently.
+
+We give the lock a ten-minute expiration. If the Spring Boot process crashes or is killed, its `finally` block may never execute. Without an expiry, the key could remain in Redis indefinitely, preventing every future deployment of that project. Redis automatically removes the key when its expiry is reached.
+
+#### Why do we keep renewing the lock?
+
+A sync, installation, TypeScript check and build may together take longer than ten minutes. `renewLock()` does two things. It checks that our request is still the current owner and, if so, resets the expiry to ten minutes from the present moment.
+
+| Time | Deployment action | New expiry time |
+| --- | --- | --- |
+| 0 min | Acquire lock | Minute 10 |
+| 3 min | Renew before dependency installation | Minute 13 |
+| 6 min | Renew before the TypeScript check | Minute 16 |
+| 9 min | Renew before the build | Minute 19 |
+| 12 min | Deployment completes and releases the lock | Key removed |
+
+These times are illustrative. A lock renewal at minute 3 leaves another ten minutes available, and a renewal at minute 6 extends the deadline again.
+
+`runChecked()` renews the lock before each foreground or launch command. There are also explicit renewals before deleting a stale pod, after pod lookup and cleanup, before publishing the route and before cleaning up a failed deployment. The renewal after lookup must run for every path through the method, whether we found a working pod, deleted a stale one or found no assigned pod. If the old pod was deleted, renewing twice is harmless.
+
+```lua
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('pexpire', KEYS[1], ARGV[2])
+end
+return 0
+```
+
+Here `ARGV[2]` is the lease duration in milliseconds. Redis returns 1 when the expiry is updated and 0 when the current request cannot renew it. `renewLock()` turns an unsuccessful renewal into HTTP 409, stopping the deployment before the next stage.
+
+Renewal is needed by the current deployment flow and dependency refresh. A future automatic repair loop could also use the same lease, but it would need to bound or renew the lock during long model calls and check ownership again before continuing. Our current code renews at stage boundaries. There is no separate watchdog continuously renewing in the background. Normal commands have a three-minute maximum exit-code wait and background launch commands have a 30-second wait. We rely on a single shared Redis instance and bounded operations. If a process is paused beyond its lease, renewal cannot undo work it already started. The deployment lock also cannot prevent concurrent AI generations from changing files in MinIO.
+
+#### How do we release a Redis lock safely?
+
+Suppose request A acquires a lock but stalls until it expires. Expiring the key does not stop request A's Java code. Request B can then acquire the same key with a different owner UUID. If A eventually reaches its `finally` block and issues a normal `DEL`, it could delete B's lock while B is still deploying.
+
+```mermaid
+sequenceDiagram
+    participant A as Request A
+    participant R as Redis
+    participant B as Request B
+    A->>R: Acquire project 3 lock (owner-a)
+    R-->>A: Success
+    Note over A,R: A stalls for over 10 minutes without renewing
+    Note over R: Redis expires the lock key
+    B->>R: Acquire project 3 lock (owner-b)
+    R-->>B: Success
+    Note over B: Deployment is still running
+    A->>R: Resume and release from finally (owner-a)
+    R-->>A: Return 0, current owner is owner-b
+    B->>R: Finish and release (owner-b)
+    R-->>B: Delete lock and return 1
+```
+
+Without the Lua ownership check, A could delete B's lock and a third request could start while B is still deploying. The owner UUID is what lets Redis distinguish the old deployment from the new one, even when both use the same project lock key.
+
+Redis runs the following Lua script as one operation. `KEYS[1]` is the key in the Java list, and `ARGV[1]` is the owner UUID passed as an argument. Lua list indexes start at 1.
+
+```lua
+if redis.call('get', KEYS[1]) == ARGV[1] then
+    return redis.call('del', KEYS[1])
+end
+return 0
+```
+
+If the owner matches, Redis removes the key. If the key has expired or the owner changed, the script returns zero. `finally` releases an acquired lock on both success and failure. If Redis is temporarily unavailable, we log the release failure and rely on expiry. Releasing this key allows future deployment requests. The separate route entry remains, so the preview keeps running. See [Redis locking](https://redis.io/docs/latest/manual/patterns/distributed-locks/).
+
+#### Problem 2. Two different projects claim the same idle pod
+
+The project locks for projects 3 and 4 are different. The earlier service listed idle pods and picked the first result. Both requests could see the same pod and try to write its labels.
+
+```mermaid
+sequenceDiagram
+    participant A as Project 3
+    participant B as Project 4
+    participant K as Kubernetes API
+    A->>K: List ready idle pods
+    K-->>A: Pod X, resourceVersion 100
+    B->>K: List ready idle pods
+    K-->>B: Pod X, resourceVersion 100
+    A->>K: Update Pod X if version is 100
+    K-->>A: Assigned successfully
+    B->>K: Update Pod X if version is 100
+    K-->>B: 409 Conflict
+    B->>K: Try another ready idle pod
+```
+
+Kubernetes supplies `resourceVersion` for each resource. Its purpose here is similar to optimistic locking with Hibernate's `@Version`. We build a pod update from the candidate we listed, then pass its original version to `lockResourceVersion(...).update()`. Kubernetes can reject a stale update. On 409 (conflict) or 404 (pod disappeared), we try another candidate from the list. If there are no suitable ready candidates, we return 503. See [Kubernetes API resource updates](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources).
+
+#### What is `.withOwnerReferences(owners)` doing?
+
+Kubernetes ownership metadata describes the resource responsible for managing a child's lifecycle. An idle pod has a controller owner referencing its ReplicaSet.
+
+```yaml
+ownerReferences:
+  - kind: ReplicaSet
+    name: preview-pool-abc123
+    controller: true
+```
+
+During assignment, we filter out the controlling ReplicaSet owner, keeping any other owner references, then call `.withOwnerReferences(owners)` on the `PodBuilder`. We also set `status=busy` and `project-id=3` in the same version-checked update. The builder constructs the modified pod object. The subsequent Kubernetes API update saves it.
+
+```mermaid
+flowchart LR
+    R[Warm pool ReplicaSet] --> I[Idle Pod A]
+    R --> J[Idle Pod B]
+    J -->|Claim and detach ReplicaSet owner| C[Assigned Pod B for project 3]
+    R --> N[Replacement idle Pod C]
+    S[Spring Boot DeploymentService] -->|Manages preview lifecycle| C
+```
+
+The assigned pod now has labels outside the ReplicaSet's idle selector. Spring Boot takes responsibility for the detached pod. This also means we need a future cleanup policy for long-unused previews. Changing a Redis route's TTL does not automatically delete a Kubernetes pod.
+
+### Why was waiting for WebSocket closure insufficient?
+
+The Fabric8 client's `exec()` is similar to running `kubectl exec` to launch a command inside an already existing container. It uses a connection to the Kubernetes API to carry the command's input, output and execution status.
+
+We previously used an `ExecListener` callback like this.
+
+```java
+public void onClose(int code, String reason) {
+    data.complete("Done");
+}
+```
+
+The `code` in this callback is a WebSocket close status. If `npm install` fails because a package does not exist, the Linux process can end with exit code `1` and the WebSocket can still close normally with code `1000`. The callback would complete with `Done`, allowing deployment to continue. It also wrote the command output into buffers that nobody read.
+
+Now we keep the stdout and stderr buffers and ask Fabric8 for the process status.
+
+```java
+ByteArrayOutputStream stdout = new ByteArrayOutputStream();
+ByteArrayOutputStream stderr = new ByteArrayOutputStream();
+// The exec call connects these buffers to the container command's output streams.
+Integer exitCode = execWatch.exitCode().get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+```
+
+The future holds the exit status that will eventually arrive. Calling `.get(timeout, unit)` blocks the current Java thread while waiting for it. `try (ExecWatch execWatch = ...)` is Java's try-with-resources syntax. Since the watch is a closeable resource, Java closes its connection when the block exits, including when an exception is thrown. We decode the bytes as UTF-8 and return a `CommandResult` containing the exit code and both output strings.
+
+```mermaid
+sequenceDiagram
+    participant J as Java deployment service
+    participant K as Kubernetes exec connection
+    participant P as Process in runner container
+    J->>K: Execute pnpm run build
+    K->>P: Start command
+    P-->>K: stdout and stderr
+    K-->>J: ByteArrayOutputStream buffers
+    P-->>K: Exit status 1
+    K-->>J: exitCode future completes with 1
+    J->>J: Build CommandResult and throw DeploymentCommandException
+```
+
+An exit code of 0 means success. Any reported non-zero code means failure. We use -1 when no exit code is available or the wait times out. The WebSocket and Linux command statuses answer separate questions. If the exit status is unknown, a process may still be running inside the container. We discard the assigned workspace on this kind of failure so the next deployment does not start another build alongside it. An interruption also restores Java's interrupt flag.
+
+### How are build errors captured now?
+
+We explicitly run these foreground commands in order inside the runner container. The container's working directory is `/app`.
+
+```bash
+pnpm install --store-dir /pnpm-store --prefer-offline --no-frozen-lockfile
+pnpm exec tsc --noEmit
+pnpm run build
+```
+
+The store caches package contents on the node. `--prefer-offline` uses cached contents when possible and still allows downloads. `--no-frozen-lockfile` lets pnpm update the local lockfile when the generated `package.json` changes. The lockfile stays inside the preview workspace; the LLM does not need to generate it.
+
+`tsc --noEmit` checks TypeScript without writing compiled JavaScript into the workspace. Vite handles transforming and bundling the code during the build, so TypeScript can check our types without generating extra source files. `pnpm run build` runs the project's build script (normally Vite in the React starter). Vite's dev server can start even when a type check or build fails, so we perform these checks before starting a new preview server. Existing previews also synchronize files and repeat the build checks on deployment.
+
+For example, the model could generate:
+
+```typescript
+const age: number = "twenty";
+```
+
+TypeScript might print `TS2322: Type 'string' is not assignable to type 'number'`. Our [CommandResult](../src/main/java/com/Shubh/Projects/Prompt2App/dto/deploy/CommandResult.java) carries the command's exit code, stdout and stderr. `runChecked()` logs its stage and elapsed time. On failure it throws [DeploymentCommandException](../src/main/java/com/Shubh/Projects/Prompt2App/errors/DeploymentCommandException.java), which also carries the stage and the complete captured result.
+
+If the initial deployment fails, the service attempts to delete its assigned pod and route while it still owns the Redis lock. A known failure in a reused pod can leave that pod available. The diagnostics were originally retained in the exception and logs. [Phase 23](#phase-23) uses them to persist build-error and repair events in chat history.
+
+### What is the difference between a Running pod and a working preview?
+
+Kubernetes uses pod phases to summarize the lifecycle.
+
+| Phase | Meaning |
+| --- | --- |
+| Pending | Waiting for scheduling or container setup |
+| Running | Containers have been created, with at least one running, starting or restarting |
+| Succeeded | All containers terminated successfully |
+| Failed | All containers terminated, with at least one failure |
+| Unknown | Kubernetes cannot determine the phase |
+
+Our idle runner can be Running or Ready while it executes `sleep infinity`. Its manifest readiness probe checks pnpm availability. The Java service additionally checks whether Vite is responding over HTTP. See [Kubernetes pod lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-phase).
+
+`findActivePod(3L)` asks the Kubernetes API for pods in our namespace with `app=preview`, `project-id=3` and `status=busy`. The label filters must all match. The service also skips pods with a `deletionTimestamp` because a requested deletion can take time. The first matching pod is returned, or `null` if there is none. A busy label only tells us the pod was assigned to a project. The actual readiness check below determines whether to reuse it or replace it. When claiming a new pod, we additionally skip any idle candidates whose Kubernetes readiness probe has not yet passed.
+
+The code in `isViteRunning()` first checks that the pod has an IP and is in the Running phase. Then it launches a small JavaScript program inside the runner using `node -e`.
+
+```javascript
+fetch(process.argv[1], {
+    signal: AbortSignal.timeout(2000),
+    headers: { connection: 'close' }
+}).then(async response => {
+    await response.body?.cancel();
+    if (!response.ok) process.exitCode = 1;
+}).catch(() => { process.exitCode = 1; });
+```
+
+The service passes the URL `http://10.244.0.7:5173/` as an additional argument in this example. `node -e` executes JavaScript supplied as a command-line string. `process.argv[1]` holds that URL. `fetch()` sends an HTTP GET request and returns a Promise. `AbortSignal.timeout(2000)` gives that request two seconds. The connection header asks the server to close the connection after the response. Once the response arrives, `.then()` checks the status and `await response.body?.cancel()` stops reading the unnecessary response body. `response.ok` is true for HTTP status codes 200–299. An HTTP 404 or 500 can still resolve the fetch Promise, so we explicitly set exit code 1 for unsuccessful statuses. Network failures and the HTTP timeout reach `.catch()`, which also sets exit code 1. Java waits up to five seconds for the whole Node process, and `successful()` checks whether its exit code is zero.
+
+We probe the pod IP because this is the interface the reverse proxy must access. `waitForVite()` repeats the check, sleeping 500ms between attempts, for about 30 seconds. If it never responds, we run:
+
+```bash
+tail -n 80 /app/dev.log
+```
+
+This reads the last 80 lines of Vite's log. We include those lines in the readiness failure. The pod may be Running while the dev process has crashed or failed to bind its port. Checking HTTP before registering the route reduces this problem. The HTTP check establishes that the server responds; we still need browser tests to establish that the page renders and works. See [Node.js command-line options](https://nodejs.org/api/cli.html) and [AbortSignal](https://nodejs.org/api/globals.html#static-method-abortsignaltimeoutdelay).
+
+`System.nanoTime()` is used for the readiness deadline and timing logs. It provides elapsed time independent of normal wall-clock adjustments. The logs now include individual stage duration, exit code, whether the pod was reused and total deployment duration. These will be helpful when comparing a cold installation to a warm pod and testing concurrent preview requests.
+
+### How was automatic repair originally planned?
+
+The manual deployment endpoint is `POST /api/projects/{id}/deploy`, which returns a preview URL. At this stage we planned repair when a user triggered deployment. The automatic generation-and-build flow is now described in [phase 23](#phase-23). The original planned flow was:
+
+```mermaid
+sequenceDiagram
+    participant U as Frontend
+    participant A as AI generation service
+    participant S as Deployment service
+    participant K as Kubernetes Pod
+    participant DB as Telemetry and chat events
+    U->>A: Generate application (generation G1)
+    A-->>U: Code and future generation ID
+    U->>S: Request preview of G1 (new HTTP trace)
+    S->>K: Install and build
+    alt Compilation error
+        K-->>S: Exit code and diagnostics
+        S->>DB: Future BUILD_ERROR event
+        S->>A: Future bounded automatic repair with same G1
+        A->>DB: Future REPAIR event and model usage row
+        A->>A: Save corrected source to MinIO
+        S->>K: Sync and verify again
+    end
+    S-->>U: Ready preview URL
+    opt Browser reports runtime error
+        U->>U: Display error below preview
+        U->>A: Fix with AI (new HTTP trace, same G1 when appropriate)
+    end
+```
+
+Build diagnostics will help the repair agent locate affected files using the existing `Read_Files` tool. Runtime JavaScript errors happen in the browser, so pod logs alone cannot capture all of them. A future Playwright verifier can capture page errors, console errors and failed network requests; the actual browser preview can also report errors to the frontend. The user would choose when to fix runtime errors, while compile-time failures would trigger a bounded automatic repair before the preview is returned.
+
+For the research prototype, we want to measure total model tokens across generation and repair, first text latency, command durations, build success, number of repairs and eventual functional success. We should preserve the ID across repair attempts, persist the generation's association with its assistant message, and validate the project and file version before starting a repair. These parts and Grafana dashboards remain pending.
+
+### What have we verified so far?
+
+The code compiles. Nine targeted tests covering telemetry, usage aggregation and deployment passed. The deployment tests use mocked Redis and Kubernetes clients. One test checks that a second deployment request is rejected at the project lock. Another simulates a conflicting pod claim, a successful claim of a different pod and a failed build. It verifies that the build's stderr reaches the exception, Vite is not started, no route is registered, the new pod is cleaned up and the lock is released. We ran these tests with the Mockito agent explicitly loaded because the execution environment blocked its dynamic self-attachment.
+
+At this stage, the deployment checks were verified with mocked clients. Later live preview tests are recorded in [phases 21](#phase-21) and [22](#phase-22). Actual concurrent load tests remain pending. To inspect a live development pod after a preview request, the following read-only commands can help (substitute the real pod name).
+
+```bash
+kubectl get pods -n prompt2app-dev-namespace -l app=preview --show-labels
+kubectl exec -n prompt2app-dev-namespace POD -c preview -- ls /app
+kubectl exec -n prompt2app-dev-namespace POD -c syncer -- tail -n 80 /app/sync.log
+kubectl exec -n prompt2app-dev-namespace POD -c preview -- tail -n 80 /app/dev.log
+```
+
+Check the pod labels, command exit codes and the per-stage timing logs. If a deployment is rejected, inspect the first failing command before looking at the reverse proxy. If a build passes but the browser shows a white screen, inspect browser runtime errors. The successful build and HTTP readiness probe do not verify all React behavior.
+
+## Phase 19
+
+### Connecting our frontend to Spring Boot
+
+React runs in the browser. During development, Vite serves the React application on port 5173, and Spring Boot serves the API on port 8080. We added [CorsConfig](../src/main/java/com/Shubh/Projects/Prompt2App/config/CorsConfig.java) while preparing to test the frontend. To understand why, we need to look at where the browser actually sends a request.
+
+### What is an origin?
+
+An origin consists of the protocol, hostname and port. All three must match for two URLs to have the same origin.
+
+Suppose the browser is displaying `http://localhost:5173`.
+
+| Request destination | Same origin? | Why? |
+| --- | --- | --- |
+| `http://localhost:5173/api/projects` | Yes | All three values match. Paths can differ. |
+| `http://localhost:8080/api/projects` | No | Different port |
+| `https://localhost:5173` | No | Different protocol |
+| `http://127.0.0.1:5173` | No | Different hostname |
+
+We also have two different request headers to understand.
+
+| Header | What it tells the server |
+| --- | --- |
+| `Host` | Which hostname and port the request is intended for |
+| `Origin` | The origin of the page making the request, when the browser includes this header |
+
+We already use `Host` for routing in our [Kubernetes reverse proxy](#how-do-minio-redis-and-the-reverse-proxy-communicate). The same idea applies here. These headers have different purposes, even when their values match.
+
+### What happens if React directly calls the backend?
+
+```javascript
+fetch("http://localhost:8080/api/projects")
+```
+
+The page stays open on port 5173. The API request goes to port 8080. You can see this in Chrome DevTools under Network → Request URL. The browser sees a cross-origin request.
+
+Browsers have a Same-Origin Policy that restricts JavaScript from accessing responses from other origins. For example, it protects a user from a different website reading their private banking data just because they are signed in to their bank. CORS allows a backend to tell the browser which other origins are permitted to access its responses.
+
+### What is an OPTIONS preflight request?
+
+Imagine we are creating a project with a POST request containing JSON and an `Authorization: Bearer <token>` header. For this cross-origin request, the browser first checks whether the backend permits the method and headers.
+
+```http
+OPTIONS /api/projects HTTP/1.1
+Host: localhost:8080
+Origin: http://localhost:5173
+Access-Control-Request-Method: POST
+Access-Control-Request-Headers: Authorization, Content-Type
+```
+
+Spring checks its CORS allowlist and can respond with:
+
+```http
+HTTP/1.1 200 OK
+Access-Control-Allow-Origin: http://localhost:5173
+Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS, PATCH
+Access-Control-Allow-Headers: Authorization, Content-Type
+```
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (React on 5173)
+    participant S as Spring Boot (8080)
+    B->>S: OPTIONS preflight with Origin
+    S-->>B: CORS permission headers
+    B->>S: Actual POST with JWT and JSON
+    S->>S: Validate JWT and project permissions
+    S-->>B: Response and CORS headers
+```
+
+The browser sends the OPTIONS request automatically. Some simpler cross-origin requests do not require preflight, but their responses are still subject to the browser's CORS checks. Postman and server-to-server HTTP clients can call the backend without being subject to browser CORS rules.
+
+### What did we configure in Spring Boot?
+
+```java
+registry.addMapping("/**")
+        .allowedOrigins("http://localhost:5173", "http://localhost:5174")
+        .allowedMethods("GET", "POST", "PUT", "DELETE", "OPTIONS", "PATCH")
+        .allowedHeaders("*")
+        .allowCredentials(true);
+```
+
+| Setting | Meaning |
+| --- | --- |
+| `/**` | Apply these rules to all URL paths |
+| `allowedOrigins` | Explicitly permit our two React development origins |
+| `allowedMethods` | Permit the listed HTTP methods, including preflight |
+| `allowedHeaders` | Permit headers such as Authorization and Content-Type |
+| `allowCredentials(true)` | Allow credentialed cross-origin browser requests, such as requests with cookies |
+
+Our frontend currently sends a Bearer JWT. Allowing the `Authorization` header lets the browser send that token, and the backend still validates it on protected endpoints. `allowCredentials(true)` is compatible with our explicit origin list. A wildcard allowed origin cannot be used with this credential setting.
+
+The authentication token comes from the backend's `AuthResponse` JSON. React saves it in `localStorage` under `auth_token` and explicitly attaches it to the `Authorization: Bearer ...` header. A cookie-based flow would instead use a `Set-Cookie` response and the browser would send matching cookies automatically. The sidebar preference cookie in the frontend is unrelated to authentication.
+
+We also added `.cors(Customizer.withDefaults())` in [SecurityConfig](../src/main/java/com/Shubh/Projects/Prompt2App/security/SecurityConfig.java). It tells Spring Security to use the MVC CORS configuration. A preflight has no actual Bearer token, so the CORS check needs to happen before authentication rejects the request. See [Spring Security's CORS guide](https://docs.spring.io/spring-security/reference/servlet/integrations/cors.html).
+
+### How does our Vite proxy actually work?
+
+In `src/lib/api.ts` of the frontend checkout (now a sibling directory of the backend), the API base URL defaults to an empty string. So a request for project data becomes `fetch("/api/projects")`. The browser resolves this relative URL against the current page, making the request `http://localhost:5173/api/projects`.
+
+The Vite development server receives the request and reads the following setting in the frontend's `vite.config.ts`.
+
+```typescript
+proxy: {
+    "/api": {
+        target: process.env.PROMPT2APP_BACKEND || "http://localhost:8080",
+        changeOrigin: true
+    }
+}
+```
+
+The target address is known to Vite. React can keep using relative URLs. There are now two separate HTTP connections.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser (React)
+    participant V as Vite (5173)
+    participant S as Spring Boot (8080)
+    B->>V: GET /api/projects, Host localhost:5173
+    V->>V: Match /api proxy rule
+    V->>S: GET /api/projects, Host localhost:8080
+    S-->>V: HTTP 200 and project JSON
+    V-->>B: Forward HTTP 200 and project JSON
+```
+
+The browser only sees the original request and response on port 5173. Vite makes the separate server-to-server request and sends the result back. This is why a successful proxied request is same-origin from the browser's perspective. Spring Boot may still see an `Origin` header forwarded by Vite and apply its CORS rules.
+
+### What does `changeOrigin: true` change?
+
+The destination comes from `target`. `changeOrigin` controls the Host header on the forwarded request.
+
+| | `changeOrigin: true` | `changeOrigin: false` |
+| --- | --- | --- |
+| Browser's request destination | `localhost:5173` | `localhost:5173` |
+| Vite's forwarding destination | `localhost:8080` | `localhost:8080` |
+| Forwarded `Host` header | `localhost:8080` | `localhost:5173` |
+
+Both generally work with our local Spring Boot API. We use `true` so the upstream request has the backend's hostname. This matters more when the receiving server routes based on Host. The option does not rewrite the browser's origin or its response URL.
+
+### What happens if we remove the proxy?
+
+| React request | With Vite proxy | Without Vite proxy |
+| --- | --- | --- |
+| `fetch("/api/projects")` | Vite forwards it to Spring Boot | Vite receives it, but there is no API forwarding rule |
+| `fetch("http://localhost:8080/api/projects")` | Goes directly to Spring Boot | Goes directly to Spring Boot |
+
+An absolute backend URL bypasses the Vite proxy. A relative URL alone only tells the browser to request its own origin. CORS is useful if we use direct API requests, including when the production frontend and backend are on different domains.
+
+The proxy gives us a single browser-facing address, keeps backend addresses out of the frontend's API URLs and lets us route `/api` paths independently of the UI. In production, we can use a reverse proxy or gateway to achieve the same routing. Vite's development proxy is available only while running the development server. It is not included in the production React build.
+
+**What we verified.** Three MVC tests passed. Preflights from ports 5173 and 5174 are allowed, an unlisted origin is rejected and an actual request to a protected endpoint still requires authentication. These tests use the real CORS and security configuration with mocked services. To test the frontend, start Spring Boot and Vite, then inspect Request URL, Host, Origin and the response headers in the browser Network tab. The frontend itself has not been tested as part of this CORS change.
+
+## Phase 20
+
+### Why the SSE stream must wait for file persistence
+
+The frontend has a parser that displays messages, tool calls and file edits as the AI streams them. Once generation is finished, the user can click Preview to deploy the project. The deployment service reads the files from MinIO.
+
+Previously, we saved the generated files and chat messages using a background task inside `doOnComplete()`.
+
+```java
+.doOnComplete(() -> Schedulers.boundedElastic().schedule(() -> {
+    finalizeChat(...);
+}))
+```
+
+`schedule()` starts the task on a background thread and returns immediately. The SSE stream could close before all the files were saved. If the user clicked Preview at that moment, the deployment could read old or incomplete files and report a build error.
+
+We replaced the separately scheduled save with `concatWith()` in [AIGenerationServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/AIGenerationServiceImpl.java).
+
+```java
+.concatWith(Mono.<String>fromRunnable(() -> {
+    finalizeChat(...);
+}).subscribeOn(Schedulers.boundedElastic()))
+```
+
+- `concatWith()` starts the save after the AI finishes streaming successfully.
+- `Mono.fromRunnable()` wraps our existing save method. It emits no additional text to the frontend parser.
+- `subscribeOn(Schedulers.boundedElastic())` keeps the blocking PostgreSQL and MinIO work on a background thread.
+
+```mermaid
+flowchart TD
+    A[AI finishes streaming] --> B[Save generated files and chat messages]
+    B --> C{Save successful?}
+    C -->|Yes| D[SSE completes successfully]
+    D --> H{Saved turn confirmed by one history fetch?}
+    H -->|Yes| E[Frontend enables Preview]
+    H -->|No| I[Preview deployment stays disabled]
+    E --> F[Deploy the saved files]
+    C -->|No| G[Stream error reaches doOnError]
+```
+
+The frontend must wait for successful stream completion before enabling Preview. Receiving the model's `<message phase="completed">` tag only tells the parser that the AI finished generating text. The save can still be in progress at that point. A failed save now propagates through the reactive pipeline, although an HTTP 200 status may already have been sent when streaming began.
+
+### Why do we fetch chat history if the frontend already parses the stream?
+
+There are two stages in the editor.
+
+| Stage | What happens |
+| --- | --- |
+| Live generation | The backend forwards raw LLM text over SSE. The frontend's `parseEvents()` reads the message, tool and file tags and displays them as they arrive. Generated files also appear in the Code tab. |
+| After generation | The backend parses the complete response, saves files and batch-inserts chat events. The frontend fetches the saved chat history and replaces its temporary events with the persisted events. |
+
+This second step is called reconciliation. It gives the frontend the saved message IDs, ordered events and the `THOUGHT` event calculated by the backend. Once automatic deployment was included in the SSE lifetime, that saved timing label appeared too late. The frontend now records `performance.now()` before sending the chat request and creates a temporary `THOUGHT` event when the first non-empty model text arrives. It is displayed before the live parsed events, including during building and repair. We measure it only once per user request. The browser estimate includes API round-trip time, whereas the saved backend TTFT starts after authorization and chat-session setup. After SSE completes, the same single history fetch replaces the temporary event with the authoritative saved `THOUGHT` event. No polling or additional model tokens are needed.
+
+The [JDBC batching](#verify-batching-in-the-console) optimizes writing events to PostgreSQL. The [LEFT JOIN FETCH](#why-use-left-join-fetch-with-a-read-only-transaction) query optimizes reading messages and their events. Both work alongside the frontend's live parser.
+
+### Why did we remove polling?
+
+In `use-project-chat.ts`, the frontend used to enter a `saving` phase after SSE ended and fetch the history repeatedly. The old loop waited for increasing delays and could make up to five history requests before finding the new saved chat turn.
+
+That made sense when SSE could complete while the backend was still saving. Each poll repeated authentication, database reads, DTO mapping and network transfer of the history. It also delayed enabling Preview. Now `concatWith()` ensures the successful SSE stream only completes after file and chat persistence.
+
+The frontend enters a `refreshing` phase and calls `GET /api/projects/{projectId}/chat` once. It checks for a new saved USER and ASSISTANT message pair matching the submitted prompt. The check uses message IDs to distinguish the new turn from older identical prompts. It does not count generated files or compare the parser's output.
+
+```mermaid
+sequenceDiagram
+    participant U as Frontend
+    participant A as AI service
+    participant D as PostgreSQL and MinIO
+    U->>A: Send prompt
+    Note over U: Show prompt and waiting indicator
+    loop Generated chunks
+        A-->>U: SSE text
+        U->>U: Parse and render live events
+    end
+    A->>D: Save files and chat events
+    D-->>A: Persistence finished
+    A-->>U: SSE completes
+    U->>A: GET chat history (once)
+    A->>D: Fetch saved messages and events
+    A-->>U: Return structured chat history
+    U->>U: Confirm saved turn and enable Preview
+```
+
+Generation failures, cancellation and missing saved turns return the editor to `idle` so the user can send another message. The deployment button stays disabled until another generation is successfully saved. An existing preview can still be viewed. This readiness flag is currently kept in the frontend session. Persistent generation status across reloads remains future work.
+
+**Frontend verification.** All four chat interaction tests and 12 API contract tests passed, along with TypeScript checking. The interaction tests confirm that live text and file drafts render before a history fetch, that only one history refresh occurs, and that failed, cancelled or unconfirmed generations keep deployment disabled.
+
+**What we verified.** The updated Java code compiled, and the later live preview tests in phases 21 and 22 succeeded. We have not separately measured the time between model completion and file persistence in a live request.
+
+## Phase 21
+
+### Why did a generated app pass the build but fail when we used it?
+
+We generated a system-design whiteboard. The preview loaded, but clicking to place a component produced an error in `Index.tsx`.
+
+```text
+Uncaught TypeError: crypto.randomUUID is not a function
+```
+
+TypeScript and Vite can build an application containing `crypto.randomUUID()`. However, this browser API requires a secure context. Our preview is served through a plain HTTP hostname, such as `http://project-3.app.prompt2app.com:8090`. The browser can expose `crypto.randomUUID()` on localhost or HTTPS but omit it in an ordinary HTTP preview. See [MDN's randomUUID documentation](https://developer.mozilla.org/en-US/docs/Web/API/Crypto/randomUUID).
+
+To check this, select the preview iframe in the browser console and run:
+
+```javascript
+window.isSecureContext
+typeof crypto.randomUUID
+```
+
+An insecure context can return `false` and `"undefined"`. In `24a6c3d`, we added a rule to [AIPromptConfig](../src/main/java/com/Shubh/Projects/Prompt2App/llm/AIPromptConfig.java) requiring generated apps to work on HTTP previews. The model should avoid unguarded secure-context API calls and can use `crypto.getRandomValues()` or a compatible UUID utility for client-side IDs. The prompt can reduce known mistakes. Giving the preview HTTPS is a future infrastructure improvement.
+
+### How do we send runtime errors to our frontend?
+
+The React app runs in a preview iframe. JavaScript exceptions occur inside that iframe's browser environment. Our Spring Boot service and Kubernetes pod logs cannot directly observe those browser exceptions. We use `window.postMessage()` to send a diagnostic event from the iframe to the parent editor.
+
+Initially, the frontend had a `PreviewError` listener and a **Fix issues** button, but we needed a sender in each preview. Commit `6e58f3b` adds a platform-owned reporter to [proxy/preview-errors.js](../proxy/preview-errors.js), and `57585f5` integrates it into the proxy's HTML response. The generated project files remain unchanged.
+
+```mermaid
+sequenceDiagram
+    participant E as Prompt2App editor
+    participant P as Reverse proxy
+    participant V as Vite
+    participant I as Preview iframe
+    E->>P: Load the preview URL in iframe
+    P->>V: Request document
+    V-->>P: HTML response
+    P-->>I: HTML with reporter script before React modules
+    I->>P: Request /__prompt2app/preview-errors.js
+    P-->>I: Platform-owned JavaScript
+    I->>I: Install listeners and run generated app
+    I->>I: Uncaught JavaScript error
+    I-->>E: postMessage(PreviewError)
+    E->>E: Display error and Fix issues button
+```
+
+The proxy only intercepts document requests and injects the script into successful HTML responses. Other assets and Vite's HMR WebSocket continue through the existing proxy. When the HTML changes, we remove the old length and cache validators. A bounded buffer avoids retaining an unlimited HTML document in memory. The script is served from the preview origin using a reserved path, so it works across projects without adding an npm package to each application.
+
+The reporter listens for two main browser events.
+
+| Event | Example |
+| --- | --- |
+| `error` | `crypto.randomUUID()` throws during a click handler, or a script fails to load |
+| `unhandledrejection` | An asynchronous operation rejects and the app has no rejection handler |
+
+The message sent to the editor has the existing frontend's expected structure.
+
+```json
+{
+  "type": "PreviewError",
+  "subType": "Runtime Error",
+  "payload": {
+    "message": "Uncaught TypeError: crypto.randomUUID is not a function",
+    "source": "src/pages/Index.tsx",
+    "lineno": 75,
+    "stack": "..."
+  }
+}
+```
+
+The actual source may be a full preview URL. The reporter sends messages only to configured editor origins (`PREVIEW_EDITOR_ORIGINS`, which defaults to localhost ports 5173 and 5174). The frontend's `PreviewPanel.tsx` checks both the sender window and the preview origin before displaying the event.
+
+### What if multiple errors arrive?
+
+Originally, `PreviewPanel` stored a single error in React state. Each new error replaced the previous one. We changed it to a list of errors in the separate frontend directory.
+
+| File | Responsibility |
+| --- | --- |
+| `PreviewPanel.tsx` | Collect distinct errors and increment an occurrence count for repeats with the same message, type, file, line and column |
+| `RuntimeErrorAlert.tsx` | Display the error count and expandable stack traces in a scrollable box |
+| `ProjectView.tsx` | Build one repair prompt containing all collected errors |
+
+For example, if the preview reports missing imports A and B, then A again, the panel shows two errors with A marked `×2`. Using React's functional state update ensures that errors received close together are both collected.
+
+The box is limited to 420px or 60% of the preview height, whichever is smaller. The middle list scrolls while the header and **Fix issues** button remain visible. The button sends the collected errors in one AI request, including their messages, available source locations, stack traces and repeat counts. This reduces repeated LLM requests and helps the model analyze related errors together. The list is cleared on refresh, dismissal or when the repair request is accepted. Viewers can inspect the errors, while owners and editors can request fixes when chat generation is idle.
+
+The button currently starts a normal chat request with a new generation ID. Reusing the original generation ID across repairs is [pending](#what-does-the-generation-id-achieve).
+
+### Two problems we faced while testing
+
+**`Cannot find module './preview-errors'` in the proxy container.** We introduced a new JavaScript module but the earlier Dockerfile copied only `index.js`. The updated Dockerfile copies both files. Rebuild the image, load it into Kind and restart the reverse proxy Deployment when changing its code. A running image does not pick up local source edits automatically.
+
+**`java.net.ConnectException: Connection refused`.** In one inspection, the Kind API and Redis pod were running, but nothing listened on our Mac's ports 6379 and 8090. Spring Boot is running outside Kubernetes and expects Redis at localhost:6379. The browser expects the preview proxy at port 8090. These are separate port forwards.
+
+```bash
+kubectl port-forward svc/redis-service 6379:6379 -n prompt2app-dev-namespace
+kubectl port-forward svc/reverse-proxy-service 8090:80 -n prompt2app-dev-namespace
+```
+
+Run each in its own terminal. A stop or restart of the cluster or forwarding session may require opening them again. Check the full exception for the failing address before assuming a refused connection came from the Kubernetes API.
+
+**Verification.** Three proxy tests passed, including error-event formatting, allowed parent origins, HTML injection before application modules and asset forwarding. In the live editor, the whiteboard's `crypto.randomUUID()` exception appeared in the **Issues Detected** panel with the correct file. The subsequent multiple-error frontend change passed TypeScript checks, all 12 frontend contract tests and a simulated interaction checking error collection, duplicate counts, origin filtering, batch repair and dismissal. The scrollbar's CSS was generated successfully. The multiple-error layout has not yet been verified visually in a live browser, and automated application behavior checks remain pending.
+
+## Phase 22
+
+### What if the AI adds a new dependency while the preview is running?
+
+We already have HMR for ordinary source changes. Refer to [phase 17](#phase-17) for the MinIO watcher, shared workspace and WebSocket flow. HMR updates code when source files change. Installing an additional npm package is a separate job.
+
+For example, suppose we ask the AI to add confetti to our countdown app using `canvas-confetti`. The model changes both `package.json` and a React component. The file watcher may update the component before the new library is installed. The preview will then report a missing import.
+
+Commit `6321650` added dependency refresh to [AIGenerationServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/AIGenerationServiceImpl.java) and [KubernetesDeploymentService](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/KubernetesDeploymentService.java).
+
+### How do we check if package.json changed?
+
+There are two checks, because the manifest stored in MinIO and the installed dependencies in an active pod have separate lifetimes.
+
+1. Before overwriting files, `hasPackageJsonChanged()` filters the parsed `FILE_EDIT` events for the root `package.json`. Both `package.json` and `/package.json` are accepted. `reduce((previous, current) -> current)` takes the last generated version if the AI emits more than one edit for that file. We compare its complete contents with the original content from `ProjectFileService.getFileContent()`. An identical manifest does not schedule a refresh. If the file is new, or the previous content could not be read, we let the runner check its own installed hash.
+2. After all files are saved, `refreshDependenciesIfActive()` checks the Redis route. A project without a route has no deployed preview that needs refreshing. The service acquires the same Redis lock as a manual deployment, rechecks the assigned Running pod and its IP, and performs an explicit MinIO sync. This matters because the background `mc mirror --watch` may not have copied the latest manifest and source yet.
+
+Inside the runner, we execute:
+
+```bash
+sha256sum /app/package.json
+```
+
+SHA-256 computes a fingerprint of the file's bytes. Even a small content change normally produces a different fingerprint. The command prints the hash and file path. After a successful install, we save its output into `/tmp/prompt2app-package.sha256`. This marker belongs to the runner and sits outside the AI-generated source tree.
+
+| Situation | Current hash | Last installed hash | Action |
+| --- | --- | --- | --- |
+| Initial deployment | A | Missing | Install dependencies |
+| Only source files changed | A | A | Skip install |
+| Added a library to package.json | B | A | Install dependencies |
+| Click Preview again | B | B | Skip install, still verify the build |
+
+We also check that `node_modules` exists. On a new pod, neither the project directory `node_modules` nor the saved hash exists. The shell condition prints nothing, so Java receives an empty `installedHash`. Since `packageHash` is non-empty, the comparison fails and the service runs `pnpm install`. The shared pnpm store may already contain downloaded packages, but the new project still needs its own installed dependencies. Before installing, we remove the previous marker using `rm -f`. That way, a failed installation leaves no misleading success marker. We record the original manifest hash only after pnpm returns exit code zero. The shell's `printf '%s\n' "$1"` writes the hash passed as a separate argument, and `>` writes it to the marker file.
+
+### How does the preview reload after installation?
+
+After pnpm succeeds, we run the TypeScript and build checks from [phase 18](#phase-18). We then execute:
+
+```bash
+touch /app/index.html
+```
+
+`touch` updates the file's modification time without changing its contents. Vite watches the workspace and can send a full-page reload because the HTML file changed. We need this after the installation because an earlier HMR update could have arrived while the new package was still missing. The Vite server and MinIO watcher remain running. Finally, the service checks whether Vite responds.
+
+### How does this fit into our asynchronous flow?
+
+In the original dependency-refresh implementation, `concatWith()` from phase 20 waited for the generated files and chat rows to be saved before the SSE response completed. Dependency refresh started a separate Reactor subscription after persistence finished. [Phase 23](#phase-23) replaces that separate refresh in the chat flow with automatic deployment, which uses the same installed-hash check.
+
+```mermaid
+sequenceDiagram
+    participant U as Editor
+    participant A as AI save worker
+    participant D as Dependency worker
+    participant R as Redis
+    participant K as Preview pod
+    A->>A: Compare old and generated package.json
+    A->>A: Save all generated files and chat rows
+    opt Manifest changed
+        A->>D: Start background refresh
+        D->>R: Check active route and acquire lock
+    end
+    A-->>U: SSE completes after persistence
+    opt Active preview with changed installed hash
+        D->>K: Sync, pnpm install, record hash
+        D->>K: Verify build and touch index.html
+        K-->>U: Vite full reload through proxy
+        D->>R: Release lock
+    end
+```
+
+The independent dependency worker uses `Mono.fromRunnable()`, `subscribeOn(Schedulers.boundedElastic())` and its own `subscribe()`. Kubernetes exec, Redis calls and waiting for dependency installation involve blocking operations, so the worker runs them away from the streaming thread. The chat response does not wait for this installation, so a slow dependency update does not unnecessarily extend SSE. The same per-project Redis lock serializes it with manual deployments. `Retry.fixedDelay(60, Duration.ofSeconds(10))` permits 60 retries after the initial attempt, with a ten-second delay. The filter allows only HTTP 409 lock conflicts. Build and installation failures are logged as terminal errors, and `onErrorComplete()` completes this separate publisher. The saved generation is retained.
+
+### How did we test it?
+
+The user tested the countdown application's active preview and confirmed the dependency-refresh flow worked. Fifteen targeted Java tests passed, including the cases where the preview is inactive, the installed manifest hash matches and the manifest changes. The changed-manifest test checks that pnpm runs, the new hash is recorded, the build is verified and the reload command follows. No live concurrency benchmark has been run yet.
+
+## Phase 23
+
+### Why build as part of the chat request?
+
+We want to show a preview as soon as the generated files have been saved and verified. The same SSE connection now includes the first model attempt, saving the files and chat, building the project, and one automatic repair attempt if needed. A conversational answer without file edits finishes without deploying a project.
+
+```mermaid
+sequenceDiagram
+    participant U as Frontend
+    participant A as AIGenerationService
+    participant M as Model and advisors
+    participant DB as PostgreSQL and MinIO
+    participant R as BuildErrorResolverService
+    participant K as KubernetesDeploymentService
+    U->>A: One chat request
+    A->>M: Generate files
+    M-->>A: Generated text chunks
+    A-->>U: Stream text
+    A->>DB: Save files and commit chat turn
+    A->>R: Build after persistence
+    R->>K: Sync, install if needed, verify and deploy
+    alt Repairable build failure
+        K-->>R: Command error and diagnostics
+        R-->>A: BuildResult with error
+        A->>DB: Append BUILD_ERROR and REPAIR events
+        A->>M: New model request with build error context
+        M-->>A: Corrected code
+        A-->>U: Stream repair text
+        A->>DB: Save changes and append to the original assistant
+        A->>R: Build again
+        R->>K: Redeploy
+    end
+    R-->>A: Preview URL or terminal build failure
+    A-->>U: Final result tag, then complete SSE
+```
+
+The chat and generated files are saved before we build. Their database transactions have already committed when Kubernetes reports an error, so a compiler failure leaves the original chat events available. We append the diagnostic and repair events in another transaction, using the same assistant message ID and continuing its event sequence. We also reuse the generation ID and invocation counter. Each individual attempt has its own telemetry advisor, and the repair's token counts are added to the saved turn. A user-triggered runtime **Fix issues** request remains a new generation because it occurs after the build workflow has finished.
+
+### Where does BuildErrorContextAdvisor run?
+
+`BuildErrorResolverService` runs the existing deployment logic on a bounded elastic worker and returns a `BuildResult`. The worker receives the user ID captured from the authenticated chat request and rechecks edit permission and project visibility before deploying. Micrometer tracing correlates threads and requests, while this explicit permission check protects the project operation.
+
+| Advisor order | Responsibility |
+| --- | --- |
+| `DEFAULT_ORDER - 2` | `FileTreeAdvisor` retrieves current paths once per attempt |
+| `DEFAULT_ORDER - 1` | `BuildErrorContextAdvisor` appends diagnostics once per repair |
+| `DEFAULT_ORDER` | `ToolCallingAdvisor` executes the model's tools |
+| `DEFAULT_ORDER + 1` | `TelemetryAdvisor` observes each model call |
+
+The error advisor reads the backend-generated `<error filename="...">` block from the Java advisor context and adds it to the repair prompt. The system prompt includes an example of receiving this input and returning the normal message, tool and file blocks for a repair attempt. A fresh tree is needed because the previous attempt could have created new files. As described in [phase 9](#why-the-same-file-was-read-again), preserving the full message list avoids dropping tool history. If the error advisor were inside the tool loop, Spring AI would pass the original Java context again and the advisor would add the error again for every new model call. The outer placement keeps the diagnostics in the original conversation as Spring AI appends the assistant tool call and its result. That keeps the prompt prefix consistent.
+
+### How do we show progress without changing the SSE response type?
+
+We retain `Flux<String>` and the same controller. The model still produces `<message>`, `<file>` and `<tool>` blocks. We reserve the following tags for the backend, because the actual build and preview status comes from Kubernetes. Diagnostic text is escaped before it is placed within a tag.
+
+| Backend tag | Meaning |
+| --- | --- |
+| `<status>SAVING</status>` | Save files and persist chat |
+| `<status>BUILDING</status>` | Verify the build and deploy |
+| `<error filename="src/App.tsx">...</error>` | Captured build diagnostics with an optional source filename |
+| `<repair>...</repair>` | Automatic repair attempt |
+| `<status>REPAIRING</status>` | Generate corrected files |
+| `<preview>...</preview>` | Verified preview URL |
+| `<build-failed>...</build-failed>` | Terminal build or repair failure |
+
+The backend uses the same generic tag parser to create `BUILD_ERROR` and `REPAIR` chat events from these server-generated tags. When compiler output identifies a source file, the optional `filename` attribute becomes the event's `filePath`. Errors without an identifiable file omit the attribute. These backend events use zero model tokens. The frontend parses the same tags alongside the original model protocol. Stop is disabled while saving, building and repairing, and the editor loads the preview after confirming the saved turn. If the single allowed repair fails, we keep the files and chat history, return a final failure tag, and allow the user to continue editing or manually retry deployment. Unknown exit statuses and infrastructure problems also end the repair flow, since another model call may not resolve them. The MVC async request timeout is now 30 minutes to accommodate the build and repair stages.
+
+Every deployment attempt still takes the existing project Redis lock and releases it when that attempt ends. The lock does not span the model's repair interval in this prototype. A unified generation/deployment lock, repeated-error fingerprinting and persistent generation IDs across separate HTTP requests remain future work. The [optional PostgreSQL constraint migration](../src/main/resources/db/chat-event-repair-types.sql) is required on an older database if its event-type check excludes `BUILD_ERROR` and `REPAIR`. A fresh database already allows both.
+
+## What does the platform support now?
+
+| Area | Current functionality |
+| --- | --- |
+| Project editor | JWT authentication, project membership and authorization, project creation with a React starter, MinIO file storage and a browser code view |
+| AI | Spring AI streaming, file-tree context, selective file reads, full-file generation and persisted ordered chat events |
+| Research telemetry | Reported input, output and cached tokens per model call; event-level token estimates; trace IDs; TTFT and deployment-stage timing logs |
+| Preview execution | Kubernetes warm pods, Redis routing, reverse proxy, dependency cache, TypeScript and build checks, HTTP readiness |
+| Error recovery | One automatic installation or build repair after generation; browser runtime error notifications and user-triggered **Fix issues** requests |
+| Iterative editing | MinIO synchronization, Vite HMR and conditional dependency installation with full preview reload |
+
+The next major pieces are live verification of automatic build repair, persistent generation tracking across separate repair requests, chat memory, browser functional tests (such as Playwright), metrics dashboards and reproducible benchmark workloads. Direct GPU KV-cache experiments, dependency-aware scheduling and production-grade sandbox isolation remain future work.
 
 ## End-to-end exercise
 
@@ -1037,7 +2337,7 @@ curl -N -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 
 1. Check the tree for project-relative paths. Investigate any retained starter prefix before generating.
 2. During chat, count advisor calls and file reads. Check the second model request for the tool result when a tool ran.
-3. After the worker finishes, compare the file block, PostgreSQL row and downloaded object. Substitute the actual project ID in this read-only query.
+3. After the SSE stream completes successfully, compare the file block, PostgreSQL row and downloaded object. Substitute the actual project ID in this read-only query.
 
 ```sql
 SELECT path, min_io_object_key, created_at, updated_at
@@ -1050,7 +2350,7 @@ ORDER BY path;
 
 ## Keeping this guide incremental
 
-For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline b7fc8bf..HEAD` to find the next commits and extend the [ledger](history.md).
+For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline e3c6393..HEAD` to find the next commits and extend the [ledger](history.md).
 
 ---
 
