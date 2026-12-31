@@ -1,0 +1,829 @@
+{
+  "uid": "prompt2app-ai-usage",
+  "title": "AI usage and execution analysis",
+  "description": "Prompt2App application observability",
+  "tags": [
+    "prompt2app"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 3,
+  "editable": false,
+  "time": {
+    "from": "now-7d",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Generations with recorded calls",
+      "description": "One generation ID is shared by the original request and its automatic repair calls.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT count(DISTINCT generation_id) AS generations FROM usage_logs WHERE $__timeFilter(created_at)",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "title": "LLM calls",
+      "description": "",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT count(*) AS calls FROM usage_logs WHERE $__timeFilter(created_at)",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Reported total tokens",
+      "description": "Sum of reported provider totals. Missing usage is excluded.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT sum(total_tokens) AS tokens FROM usage_logs WHERE $__timeFilter(created_at)",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Cache read ratio",
+      "description": "Cached input tokens divided by input tokens from calls reporting both values.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT 100.0 * sum(cached_tokens) / nullif(sum(prompt_tokens), 0) AS percent FROM usage_logs WHERE $__timeFilter(created_at) AND cached_tokens IS NOT NULL AND prompt_tokens IS NOT NULL",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "title": "Input and output tokens over time",
+      "description": "Cached input is part of input tokens and must not be added to the total.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 16,
+        "h": 8
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT $__timeGroupAlias(created_at, $__interval), sum(prompt_tokens) AS \"Input\", sum(completion_tokens) AS \"Output\", sum(cached_tokens) AS \"Cached input\" FROM usage_logs WHERE $__timeFilter(created_at) GROUP BY 1 ORDER BY 1",
+          "format": "time_series",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "title": "Usage reporting coverage",
+      "description": "",
+      "type": "stat",
+      "gridPos": {
+        "x": 16,
+        "y": 4,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT 100.0 * count(total_tokens) / nullif(count(*), 0) AS percent FROM usage_logs WHERE $__timeFilter(created_at)",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 7,
+      "title": "Token mix",
+      "description": "Share of reported input and output tokens. Cached input is included in the input slice.",
+      "type": "piechart",
+      "gridPos": {
+        "x": 16,
+        "y": 8,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT sum(prompt_tokens) AS \"Input\", sum(completion_tokens) AS \"Output\" FROM usage_logs WHERE $__timeFilter(created_at)",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "pieType": "donut",
+        "displayLabels": [
+          "name",
+          "percent"
+        ],
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "right"
+        },
+        "reduceOptions": {
+          "values": false,
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": ""
+        }
+      }
+    },
+    {
+      "id": 10,
+      "title": "Token consumption per generation",
+      "description": "Compare the most recent 12 generations in the selected time range.",
+      "type": "barchart",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 16,
+        "h": 8
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT concat('Project ', project_id, ' / ', left(generation_id::text,8)) AS \"Generation\", sum(prompt_tokens) AS \"Input\", sum(completion_tokens) AS \"Output\" FROM usage_logs WHERE $__timeFilter(created_at) GROUP BY project_id, generation_id ORDER BY min(created_at) DESC LIMIT 12",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "xField": "Generation",
+        "stacking": "normal",
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "showValue": "auto"
+      }
+    },
+    {
+      "id": 11,
+      "title": "Cache read ratio per generation",
+      "description": "Pairs cached tokens with input tokens only when both are reported.",
+      "type": "barchart",
+      "gridPos": {
+        "x": 16,
+        "y": 12,
+        "w": 8,
+        "h": 8
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT concat('Project ', project_id, ' / ', left(generation_id::text,8)) AS \"Generation\", 100.0 * sum(cached_tokens) / nullif(sum(prompt_tokens),0) AS \"Cache %\" FROM usage_logs WHERE $__timeFilter(created_at) AND cached_tokens IS NOT NULL AND prompt_tokens IS NOT NULL GROUP BY project_id, generation_id ORDER BY min(created_at) DESC LIMIT 12",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "min": 0,
+          "max": 100
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "xField": "Generation",
+        "stacking": "none",
+        "showValue": "always",
+        "legend": {
+          "showLegend": false
+        }
+      }
+    },
+    {
+      "id": 12,
+      "title": "Concurrent AI work",
+      "description": "Spring AI active observations sampled by Prometheus. Chat client work ends before the preview build.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 20,
+        "w": 16,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(gen_ai_client_operation_active_seconds_count{job=\"prompt2app-backend\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Model calls",
+          "editorMode": "code"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(spring_ai_chat_client_active_seconds_count{job=\"prompt2app-backend\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "Chat client requests",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "title": "Mean model call duration",
+      "description": "Completed model call duration from Spring AI, including streaming time.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 16,
+        "y": 20,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum by (gen_ai_request_model) (increase(gen_ai_client_operation_seconds_sum{job=\"prompt2app-backend\"}[$__range])) / (sum by (gen_ai_request_model) (increase(gen_ai_client_operation_seconds_count{job=\"prompt2app-backend\"}[$__range])) > 0)",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{gen_ai_request_model}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": false
+      }
+    },
+    {
+      "id": 14,
+      "title": "Tool invocations",
+      "description": "Counts of observed tool executions within the selected interval.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum by (spring_ai_tool_definition_name) (increase(spring_ai_tool_seconds_count{job=\"prompt2app-backend\"}[$__range])))",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{spring_ai_tool_definition_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": false
+      }
+    },
+    {
+      "id": 15,
+      "title": "Mean tool execution duration",
+      "description": "Average measured duration by tool.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 8,
+        "y": 27,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum by (spring_ai_tool_definition_name) (increase(spring_ai_tool_seconds_sum{job=\"prompt2app-backend\"}[$__range])) / (sum by (spring_ai_tool_definition_name) (increase(spring_ai_tool_seconds_count{job=\"prompt2app-backend\"}[$__range])) > 0)",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{spring_ai_tool_definition_name}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": false
+      }
+    },
+    {
+      "id": 16,
+      "title": "Model call outcomes",
+      "description": "Each slice represents a provider call status, independent of deployment success.",
+      "type": "piechart",
+      "gridPos": {
+        "x": 16,
+        "y": 27,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT status AS \"Status\", count(*) AS \"Calls\" FROM usage_logs WHERE $__timeFilter(created_at) GROUP BY status ORDER BY count(*) DESC",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "pieType": "donut",
+        "displayLabels": [
+          "name",
+          "percent"
+        ],
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "right"
+        },
+        "reduceOptions": {
+          "values": true,
+          "calcs": [],
+          "fields": "Calls"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "barchart",
+      "title": "AI usage by user",
+      "description": "Up to 12 users ordered by reported total tokens. Input includes cached input. User IDs come from PostgreSQL, not Prometheus.",
+      "gridPos": {
+        "x": 0,
+        "y": 34,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT concat('User ', user_id) AS \"User\", sum(prompt_tokens) AS \"Input\", sum(completion_tokens) AS \"Output\" FROM usage_logs WHERE $__timeFilter(created_at) GROUP BY user_id ORDER BY sum(total_tokens) DESC NULLS LAST LIMIT 12",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "xField": "User",
+        "stacking": "normal",
+        "showValue": "auto",
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "title": "Usage by model",
+      "description": "",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 42,
+        "w": 24,
+        "h": 6
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT coalesce(model, 'Unknown') AS \"Model\", count(*) AS \"Calls\", sum(prompt_tokens) AS \"Input\", sum(completion_tokens) AS \"Output\", sum(cached_tokens) AS \"Cached input\", sum(total_tokens) AS \"Total\" FROM usage_logs WHERE $__timeFilter(created_at) GROUP BY 1 ORDER BY count(*) DESC",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    },
+    {
+      "id": 9,
+      "title": "Investigate individual LLM calls",
+      "description": "Latest 200 recorded calls in the selected time range. Click the trace ID to open Tempo and inspect the request.",
+      "type": "table",
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 24,
+        "h": 10
+      },
+      "datasource": {
+        "type": "postgres",
+        "uid": "prompt2app-postgres"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "postgres",
+            "uid": "prompt2app-postgres"
+          },
+          "rawQuery": true,
+          "rawSql": "SELECT created_at AS \"Time\", project_id AS \"Project\", generation_id::text AS \"Generation ID\", invocation_order AS \"Call\", model AS \"Model\", status AS \"Status\", prompt_tokens AS \"Input\", completion_tokens AS \"Output\", total_tokens AS \"Total\", trace_id AS \"Trace ID\" FROM usage_logs WHERE $__timeFilter(created_at) ORDER BY created_at DESC, invocation_order DESC LIMIT 200",
+          "format": "table",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Trace ID"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open trace in Tempo",
+                    "url": "/explore?schemaVersion=1&orgId=1&panes=%7B%22trace%22%3A%7B%22datasource%22%3A%22ag8uj42np6tj4a%22%2C%22queries%22%3A%5B%7B%22refId%22%3A%22A%22%2C%22datasource%22%3A%7B%22type%22%3A%22tempo%22%2C%22uid%22%3A%22ag8uj42np6tj4a%22%7D%2C%22queryType%22%3A%22traceql%22%2C%22query%22%3A%22${__value.raw}%22%7D%5D%2C%22range%22%3A%7B%22from%22%3A%22now-7d%22%2C%22to%22%3A%22now%22%7D%7D%7D",
+                    "targetBlank": true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      }
+    }
+  ]
+}

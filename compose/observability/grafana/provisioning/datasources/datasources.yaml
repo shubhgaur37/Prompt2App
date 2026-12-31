@@ -1,0 +1,61 @@
+apiVersion: 1
+
+datasources:
+  # Stable UIDs allow dashboards and cross-data-source links to work after a restart.
+  - name: prometheus
+    uid: eg8uil35lxhj4c
+    type: prometheus
+    access: proxy
+    url: http://prometheus:9090
+    isDefault: true
+    editable: false
+
+  - name: loki
+    uid: eg8uimewakef4f
+    type: loki
+    access: proxy
+    url: http://loki:3100
+    editable: false
+    jsonData:
+      # Extract the trace ID from Logback's [traceId,spanId] format and link it to Tempo.
+      derivedFields:
+        - name: TraceID
+          matcherRegex: '\[([0-9a-f]{32}),[0-9a-f]{16}\]'
+          datasourceUid: ag8uj42np6tj4a
+          url: '$${__value.raw}'
+          urlDisplayLabel: Open trace
+
+  - name: tempo
+    uid: ag8uj42np6tj4a
+    type: tempo
+    access: proxy
+    url: http://tempo:3200
+    editable: false
+    jsonData:
+      # Map the OpenTelemetry service name to the matching Loki label and filter by trace ID.
+      tracesToLogsV2:
+        datasourceUid: eg8uimewakef4f
+        # Allow for late-arriving logs already stored with collection timestamps.
+        spanStartTimeShift: '-15s'
+        spanEndTimeShift: '15s'
+        tags:
+          - key: service.name
+            value: service
+        filterByTraceID: true
+        filterBySpanID: false
+        customQuery: false
+
+  - name: postgres
+    uid: prompt2app-postgres
+    type: postgres
+    access: proxy
+    url: postgres:5432
+    user: grafana_reader
+    editable: false
+    jsonData:
+      database: prompt2app
+      sslmode: disable
+      postgresVersion: 1700
+      timescaledb: false
+    secureJsonData:
+      password: $GRAFANA_DB_PASSWORD

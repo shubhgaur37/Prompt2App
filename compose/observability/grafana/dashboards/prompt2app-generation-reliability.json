@@ -1,0 +1,866 @@
+{
+  "uid": "prompt2app-generation-reliability",
+  "title": "Generation reliability and efficiency",
+  "description": "Application-level generation, repair and usage metrics recorded by Prompt2App. Data begins once the instrumented backend is started.",
+  "tags": [
+    "prompt2app"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": false,
+  "time": {
+    "from": "now-1h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Generation requests",
+      "description": "Generation streams started during the selected interval.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum(increase(prompt2app_generation_started_total{job=\"prompt2app-backend\"}[$__range])))",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "type": "stat",
+      "title": "First build success",
+      "description": "Successful initial deployments as a percentage of all initial deployment attempts. Includes operational failures.",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "100 * (sum(increase(prompt2app_generation_build_attempts_total{job=\"prompt2app-backend\",attempt=\"initial\",outcome=\"succeeded\"}[$__range]))) / ((sum(increase(prompt2app_generation_build_attempts_total{job=\"prompt2app-backend\",attempt=\"initial\"}[$__range]))) > 0)",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "Final preview success",
+      "description": "Preview success among completed deployment outcomes, including successful repairs. Excludes no-edit answers, cancellations and stream errors.",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "100 * (sum(increase(prompt2app_generation_duration_seconds_count{job=\"prompt2app-backend\",outcome=~\"succeeded|repaired\"}[$__range]))) / ((sum(increase(prompt2app_generation_duration_seconds_count{job=\"prompt2app-backend\",outcome=~\"succeeded|repaired|build_failed\"}[$__range]))) > 0)",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "Automatic repairs",
+      "description": "Automatic repair requests started after a repairable build failure.",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum(increase(prompt2app_generation_repairs_total{job=\"prompt2app-backend\"}[$__range])))",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 5,
+      "type": "stat",
+      "title": "Mean generation duration",
+      "description": "End-to-end generation stream duration, including builds and repairs.",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(increase(prompt2app_generation_duration_seconds_sum{job=\"prompt2app-backend\"}[$__range])) / (sum(increase(prompt2app_generation_duration_seconds_count{job=\"prompt2app-backend\"}[$__range])) > 0)",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Mean first-text time",
+      "description": "Time to first non-empty model text on requests that produced text.",
+      "gridPos": {
+        "x": 6,
+        "y": 4,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(increase(prompt2app_generation_first_text_seconds_sum{job=\"prompt2app-backend\"}[$__range])) / (sum(increase(prompt2app_generation_first_text_seconds_count{job=\"prompt2app-backend\"}[$__range])) > 0)",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 7,
+      "type": "stat",
+      "title": "Mean model calls per generation",
+      "description": "Model invocations include original rounds, tool follow-ups and repair rounds.",
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(increase(prompt2app_generation_model_calls_sum{job=\"prompt2app-backend\"}[$__range])) / (sum(increase(prompt2app_generation_model_calls_count{job=\"prompt2app-backend\"}[$__range])) > 0)",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 8,
+      "type": "stat",
+      "title": "Cache-read ratio",
+      "description": "Provider cached input divided by input tokens from calls reporting both values.",
+      "gridPos": {
+        "x": 18,
+        "y": 4,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "100 * (sum(increase(prompt2app_llm_tokens_total{job=\"prompt2app-backend\",kind=\"cached_input\"}[$__range]))) / ((sum(increase(prompt2app_llm_tokens_total{job=\"prompt2app-backend\",kind=\"cache_eligible_input\"}[$__range]))) > 0)",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Generation outcomes over time",
+      "description": "Terminal request outcomes sampled in rolling intervals.",
+      "gridPos": {
+        "x": 0,
+        "y": 8,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum by (outcome) (increase(prompt2app_generation_duration_seconds_count{job=\"prompt2app-backend\"}[$__rate_interval])))",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{outcome}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Build outcomes by attempt",
+      "description": "Distinguishes initial builds from repair builds and classifies errors by repair eligibility.",
+      "gridPos": {
+        "x": 12,
+        "y": 8,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum by (attempt,outcome) (increase(prompt2app_generation_build_attempts_total{job=\"prompt2app-backend\"}[$__rate_interval])))",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{attempt}} / {{outcome}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Mean generation duration by outcome",
+      "description": "Success, cancellation, failed and repaired requests may have different durations.",
+      "gridPos": {
+        "x": 0,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum by (outcome)(rate(prompt2app_generation_duration_seconds_sum{job=\"prompt2app-backend\"}[$__rate_interval])) / (sum by (outcome)(rate(prompt2app_generation_duration_seconds_count{job=\"prompt2app-backend\"}[$__rate_interval])) > 0)",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{outcome}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "type": "timeseries",
+      "title": "Mean model calls by generation outcome",
+      "description": "More rounds can mean successful repair or redundant work. Compare against outcomes.",
+      "gridPos": {
+        "x": 12,
+        "y": 17,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum by (outcome)(rate(prompt2app_generation_model_calls_sum{job=\"prompt2app-backend\"}[$__rate_interval])) / (sum by (outcome)(rate(prompt2app_generation_model_calls_count{job=\"prompt2app-backend\"}[$__rate_interval])) > 0)",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{outcome}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 13,
+      "type": "stat",
+      "title": "Read batch repetition",
+      "description": "Identical normalized file sets requested again within the same generation attempt.",
+      "gridPos": {
+        "x": 0,
+        "y": 26,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "100 * (sum(increase(prompt2app_tool_read_batches_total{job=\"prompt2app-backend\",result=\"repeated\"}[$__range]))) / ((sum(increase(prompt2app_tool_read_batches_total{job=\"prompt2app-backend\"}[$__range]))) > 0)",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 14,
+      "type": "stat",
+      "title": "Requested files",
+      "description": "Counts individual paths requested by Read_Files.",
+      "gridPos": {
+        "x": 8,
+        "y": 26,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum(increase(prompt2app_tool_file_reads_total{job=\"prompt2app-backend\",result=\"requested\"}[$__range])))",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 15,
+      "type": "stat",
+      "title": "Missing file reads",
+      "description": "Missing paths are handled by the tool without throwing an exception to Spring AI.",
+      "gridPos": {
+        "x": 16,
+        "y": 26,
+        "w": 8,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum(increase(prompt2app_tool_file_reads_total{job=\"prompt2app-backend\",result=\"missing\"}[$__range])))",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 16,
+      "type": "timeseries",
+      "title": "Reported LLM tokens per second",
+      "description": "Cached input is a subset of input. This measures provider-reported usage, not estimates.",
+      "gridPos": {
+        "x": 0,
+        "y": 30,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum by (kind)(rate(prompt2app_llm_tokens_total{job=\"prompt2app-backend\",kind=~\"input|output|cached_input\"}[$__rate_interval]))",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{kind}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "type": "timeseries",
+      "title": "LLM call outcomes over time",
+      "description": "Separate completion, provider failure and cancellation at the individual LLM call level.",
+      "gridPos": {
+        "x": 12,
+        "y": 30,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum by (status) (increase(prompt2app_llm_calls_total{job=\"prompt2app-backend\"}[$__rate_interval])))",
+          "range": true,
+          "instant": false,
+          "legendFormat": "{{status}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "mean",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      }
+    }
+  ]
+}

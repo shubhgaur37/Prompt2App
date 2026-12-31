@@ -1,0 +1,528 @@
+{
+  "uid": "prompt2app-health",
+  "title": "Application health and HTTP performance",
+  "description": "Prompt2App application observability",
+  "tags": [
+    "prompt2app"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 2,
+  "editable": false,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Backend scrape status",
+      "description": "1 means Prometheus successfully scraped Spring Boot. 0 means the scrape failed.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "up{job=\"prompt2app-backend\"}",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Completed API requests",
+      "description": "Estimated completed API requests in the selected period, rounded to a whole count.",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum(increase(http_server_requests_seconds_count{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__range])))",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Mean API latency",
+      "description": "Mean request duration in the selected interval. Streaming requests include generation and preview deployment.",
+      "type": "stat",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(increase(http_server_requests_seconds_sum{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__range])) / (sum(increase(http_server_requests_seconds_count{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__range])) > 0)",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 8,
+      "title": "API server errors (5xx)",
+      "description": "HTTP 5xx responses. Business errors inside an HTTP 200 stream require application-level instrumentation.",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum(increase(http_server_requests_seconds_count{job=\"prompt2app-backend\",uri=~\"/api/.*\",status=~\"5..\"}[$__range])) or (0 * sum(increase(http_server_requests_seconds_count{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__range]))))",
+          "instant": true,
+          "range": false,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "title": "API requests per second by status",
+      "description": "",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum by (status) (rate(http_server_requests_seconds_count{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__rate_interval]))",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{status}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 9,
+      "title": "Concurrent HTTP requests",
+      "description": "Active requests sampled by Prometheus. The active micrometer timer does not yet know the final URI, so grouping here is by HTTP method.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 12,
+        "y": 4,
+        "w": 12,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum by (method) (http_server_requests_active_seconds_count{job=\"prompt2app-backend\"})",
+          "instant": false,
+          "range": true,
+          "legendFormat": "{{method}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "custom": {
+            "lineInterpolation": "stepAfter",
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 10,
+      "title": "API request counts by endpoint",
+      "description": "Counts grouped by the Spring MVC route template, with no project-specific metric labels.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum by (method, uri) (increase(http_server_requests_seconds_count{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__range])))",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{method}} {{uri}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": false
+      }
+    },
+    {
+      "id": 11,
+      "title": "Mean API latency by endpoint",
+      "description": "The stream endpoint includes the entire request lifecycle.",
+      "type": "bargauge",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum by (method, uri) (increase(http_server_requests_seconds_sum{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__range])) / (sum by (method, uri) (increase(http_server_requests_seconds_count{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__range])) > 0)",
+          "instant": true,
+          "range": false,
+          "legendFormat": "{{method}} {{uri}}",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "horizontal",
+        "displayMode": "gradient",
+        "showUnfilled": false
+      }
+    },
+    {
+      "id": 12,
+      "title": "Mean API request latency over time",
+      "description": "Mean latency per scrape interval. Short bursts can appear as individual points.",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(rate(http_server_requests_seconds_sum{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__rate_interval])) / (sum(rate(http_server_requests_seconds_count{job=\"prompt2app-backend\",uri=~\"/api/.*\"}[$__rate_interval])) > 0)",
+          "instant": false,
+          "range": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 4
+          }
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 5,
+      "title": "Heap memory used",
+      "description": "",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(jvm_memory_used_bytes{job=\"prompt2app-backend\",area=\"heap\"})",
+          "range": true,
+          "instant": false,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 6,
+      "title": "Backend process CPU",
+      "description": "",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 8,
+        "y": 29,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "process_cpu_usage{job=\"prompt2app-backend\"}",
+          "range": true,
+          "instant": false,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      }
+    },
+    {
+      "id": 7,
+      "title": "Live JVM threads",
+      "description": "",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 16,
+        "y": 29,
+        "w": 8,
+        "h": 7
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "jvm_threads_live_threads{job=\"prompt2app-backend\"}",
+          "range": true,
+          "instant": false,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,343 @@
+{
+  "uid": "prompt2app-deployment",
+  "title": "Preview deployment performance",
+  "description": "Prompt2App application observability",
+  "tags": [
+    "prompt2app"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 4,
+  "editable": false,
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "refresh": "30s",
+  "panels": [
+    {
+      "id": 1,
+      "title": "Observed deployments",
+      "description": "Deployment observations during the selected time range.",
+      "type": "stat",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum(increase(preview_deployment_seconds_count[$__range])))",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 2,
+      "title": "Deployment errors",
+      "description": "",
+      "type": "stat",
+      "gridPos": {
+        "x": 6,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round(sum(increase(preview_deployment_seconds_count{error!=\"none\"}[$__range])) or (0 * sum(increase(preview_deployment_seconds_count[$__range]))))",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 6,
+      "type": "stat",
+      "title": "Failed stages",
+      "description": "Counts failed stage executions. Zero means observed deployment stages had no recorded failures.",
+      "gridPos": {
+        "x": 12,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "round((sum(increase(preview_deployment_stage_seconds_count{job=\"prompt2app-backend\",error!=\"none\"}[$__range]))) or (0 * (sum(increase(preview_deployment_stage_seconds_count{job=\"prompt2app-backend\"}[$__range])))))",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 3,
+      "title": "Mean deployment duration",
+      "description": "",
+      "type": "stat",
+      "gridPos": {
+        "x": 18,
+        "y": 0,
+        "w": 6,
+        "h": 4
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(increase(preview_deployment_seconds_sum[$__range])) / (sum(increase(preview_deployment_seconds_count[$__range])) > 0)",
+          "range": false,
+          "instant": true,
+          "legendFormat": "",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "graphMode": "none",
+        "colorMode": "value"
+      }
+    },
+    {
+      "id": 4,
+      "title": "Deployment duration over time",
+      "description": "",
+      "type": "timeseries",
+      "gridPos": {
+        "x": 0,
+        "y": 4,
+        "w": 24,
+        "h": 8
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sum(rate(preview_deployment_seconds_sum[$__rate_interval])) / (sum(rate(preview_deployment_seconds_count[$__rate_interval])) > 0)",
+          "range": true,
+          "instant": false,
+          "legendFormat": "Mean deployment duration",
+          "editorMode": "code"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "custom": {
+            "showPoints": "always",
+            "pointSize": 5
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        }
+      }
+    },
+    {
+      "id": 5,
+      "type": "barchart",
+      "title": "Deployment stage duration",
+      "description": "Average duration per completed stage in the selected time range, ordered from slowest to fastest.",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 24,
+        "h": 14
+      },
+      "datasource": {
+        "type": "prometheus",
+        "uid": "eg8uil35lxhj4c"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "eg8uil35lxhj4c"
+          },
+          "expr": "sort_desc(sum by (stage) (increase(preview_deployment_stage_seconds_sum{job=\"prompt2app-backend\"}[$__range])) / (sum by (stage) (increase(preview_deployment_stage_seconds_count{job=\"prompt2app-backend\"}[$__range])) > 0))",
+          "range": false,
+          "instant": true,
+          "legendFormat": "{{stage}}",
+          "editorMode": "code",
+          "format": "time_series"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "orientation": "horizontal",
+        "xField": "Stage",
+        "showValue": "always",
+        "stacking": "none",
+        "barWidth": 0.65,
+        "groupWidth": 0.8,
+        "legend": {
+          "showLegend": false
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "transformations": [
+        {
+          "id": "seriesToRows",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "Metric": 0,
+              "Value": 1
+            },
+            "renameByName": {
+              "Metric": "Stage",
+              "Value": "Average duration"
+            }
+          }
+        },
+        {
+          "id": "sortBy",
+          "options": {
+            "sort": [
+              {
+                "field": "Average duration",
+                "desc": true
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}
