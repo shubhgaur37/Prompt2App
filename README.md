@@ -1,8 +1,12 @@
 # Prompt2App
 
-Turn a chat prompt into a React app with a live Kubernetes preview.
+**An AI-powered application builder with live Kubernetes previews and an experimental platform for studying reliable, resource-efficient coding agents.**
 
-[Demo](#demo) · [Run locally](#run-locally) · [Architecture](#architecture) · [Research scope](#research-scope) · [References](#references)
+Prompt2App turns natural-language requests into React applications, validates generated code, attempts automatic build repair, and serves working previews in isolated project environments. Its observability stack makes it possible to investigate the model calls, tool executions and deployment stages behind each generation.
+
+Built with Spring Boot, Spring AI, React, Kubernetes, Redis, PostgreSQL and MinIO.
+
+[Demo](#demo) · [Run locally](#run-locally) · [Features](#features) · [Architecture](#architecture) · [Research](#research-motivation) · [Future work](#future-work)
 
 ## Demo
 
@@ -106,26 +110,48 @@ docker stop prompt2app-execution-control-plane
 </details>
 
 <details>
-<summary><strong>Share prebuilt images</strong></summary>
+<summary><strong>Build the container images locally</strong></summary>
 
-The local stack expects `prompt2app-backend:local`, `prompt2app-frontend:local` and `preview-reverse-proxy:latest`. To share a verified build, tag each image with your registry account and version. For example, publish the backend with these commands.
+The startup script builds the images automatically. To build the frontend image manually, run these commands from the backend checkout with the editor cloned alongside it.
 
 ```bash
-docker tag prompt2app-backend:local YOUR_DOCKER_HUB_USER/prompt2app-backend:v1
-docker push YOUR_DOCKER_HUB_USER/prompt2app-backend:v1
+cd ../Prompt2AppFrontend
+npm ci
+VITE_API_BASE_URL=http://localhost:8080 VITE_PREVIEW_DOMAIN=localhost npm run build
+docker build -t prompt2app-frontend:local .
+cd ../Prompt2App
 ```
 
-Repeat for the editor and proxy. Other developers can pull compatible images, tag them with the expected local names and start with `--skip-build`.
+The frontend Dockerfile copies the compiled `dist/` directory into an Nginx image. The local Compose service uses the tag `prompt2app-frontend:local`.
+
+To prepare the other two local images from the backend repository, run:
+
+```bash
+./mvnw --batch-mode -DskipTests package
+docker build -t prompt2app-backend:local .
+docker build -t preview-reverse-proxy:latest proxy
+```
+
+You can then start the stack using `./scripts/start-local.sh --skip-build`. For IDE mode, the frontend and proxy images are sufficient.
 
 </details>
 
-## Introduction
+## Features
 
-Prompt2App starts each project from a React template. Spring AI gives the model a file tree and a tool to read individual files. You can follow the edits in chat, share the project with collaborators and download the source as a ZIP.
+| Capability | What Prompt2App supports |
+| --- | --- |
+| AI-assisted development | Streaming chat, file-tree context, selective file reads, iterative editing and saved conversation history. |
+| Build and recovery | Dependency installation, TypeScript and build validation, one automatic repair attempt, and user-triggered repair for browser runtime errors. |
+| Live previews | Kubernetes warm-pod allocation, Vite hot module replacement, Redis-based routing, inactivity expiry and scheduled cleanup. |
+| Collaboration | JWT authentication, project sharing, role-based access and source code download as a ZIP. |
+| Observability | Per-model-call usage records, application metrics, distributed traces, correlated logs and provisioned Grafana dashboards. |
+| Reproducibility | Scripted local startup with Docker Compose, Kind and optional observability. |
 
-When the model edits files, the backend saves them and checks the build. It can attempt one automatic repair before the stream ends. If an error appears later in the browser, **Fix issues** starts a new request with the collected errors.
+The [implementation guide](learnings/README.md) covers design decisions, failure scenarios and testing evidence in more detail.
 
 ## Architecture
+
+The current backend is a Spring Boot modular monolith. Kubernetes manages preview execution, Redis coordinates project operations, and persistent storage is independent of the preview pods. This keeps the local deployment manageable while leaving clear boundaries for future service extraction.
 
 [**Open the interactive 3D architecture**](https://shubhgaur37.github.io/Prompt2App/) · [Explore the source map](https://shubhgaur37.github.io/Prompt2App/system.html)
 
@@ -134,6 +160,17 @@ When the model edits files, the backend saves them and checks the build. It can 
 Select a flow to highlight its arrows, then choose a numbered step or a service to narrow the view. **Auto repair** follows a failed build through its single retry. **Cleanup** explains expiry and pod deletion. **Monitor** shows the optional observability stack separately.
 
 The browser uses two connections. Spring Boot streams chat and build progress on port `8080`. Once the preview is ready, the browser loads a project URL such as `http://project-1.localhost:8090`. The reverse proxy looks up that hostname in Redis and forwards the request to the right pod.
+
+### Component responsibilities
+
+| Layer | Components | Responsibility |
+| --- | --- | --- |
+| Client | React, Nginx | Chat, project management, code viewing and preview controls. |
+| Application | Spring Boot, Spring AI | Authorization, generation, tool execution, persistence, build orchestration and preview lifecycle. |
+| Execution | Kind, Kubernetes, Vite | Claim isolated preview pods, validate code and serve the development app. |
+| Coordination | Redis, Node.js reverse proxy | Project locks, expiring routes, lifecycle streams and preview traffic forwarding. |
+| Persistence | PostgreSQL, MinIO | Project metadata, membership, chat history and usage records in PostgreSQL, source objects in MinIO. |
+| Observability | Micrometer, Prometheus, Alloy, Loki, Tempo, Grafana | Application metrics, logs, traces and usage analysis. |
 
 ### Follow a request
 
@@ -204,18 +241,65 @@ For a backend running directly on your machine, run `./scripts/setup-observabili
 
 </details>
 
-## Research scope
+## Research motivation
 
-Prompt2App records individual model calls in PostgreSQL and aggregates operational metrics in Prometheus. A generation ID groups calls from one user request, including tool rounds and automatic repair.
+Coding agents can produce convincing responses while generating code that fails to compile or does not satisfy a task. They can also spend additional inference on repeated tool calls, large contexts and unsuccessful repair attempts. Prompt2App is designed to make these trade-offs measurable through an application that generates, builds and serves real projects.
+
+The research objective is to investigate how agent design and context management affect **generation reliability, inference efficiency and end-to-end latency**.
+
+### What can be measured today?
+
+Prompt2App records individual model calls in PostgreSQL and aggregates operational metrics in Prometheus. A generation ID groups calls from one user request, including tool rounds and automatic repair. Trace IDs allow individual execution records to be investigated alongside application spans and logs.
 
 | Research question | Signals to compare |
 | --- | --- |
-| How often does generated code build on the first try? | First-pass successes, successful repairs and final build failures |
-| How much extra work does repair require? | Model calls and input/output tokens per generation, grouped by outcome |
-| Do repeated file reads increase latency? | Repeated read batches, tool duration and end-to-end generation time |
-| Does prompt reuse reduce time to first text? | Provider-reported cached input tokens, eligible input tokens and first-text latency |
+| How reliable is generated code? | First-pass build success, successful repairs, exhausted repairs and generation failures. |
+| What does automatic repair cost? | Extra model calls, input/output tokens and time to reach a working preview. |
+| How efficient is tool use? | Tool duration, repeated file-read batches and model invocations per generation. |
+| Does context reuse improve inference efficiency? | Provider-reported cached input tokens and time to first text. |
+| Where is the end-to-end latency spent? | Model execution, file persistence, deployment-stage timings and repair duration. |
 
-Cache counts describe what the provider reports. Measuring internal key/value cache behavior would require inference-server telemetry. Reproducible comparisons also need a fixed task set and consistent model settings.
+Provider-reported cache counts measure reported token reuse. Internal KV-cache behavior would require inference-server telemetry. Build success is a useful automated reliability signal, while functional correctness requires task-specific tests.
+
+### Planned experimental methodology
+
+- Create a versioned benchmark of generation and editing tasks, including dependency changes and deliberately introduced build errors.
+- Run each task multiple times with fixed model settings and equivalent starting files.
+- Compare context strategies, file-read policies and automatic repair budgets using the same benchmark.
+- Report success rates, token consumption, repeated tool calls, latency distributions and cost per successful task.
+- Export execution-level datasets containing model, generation ID, invocation order, tool activity, build outcome and timing for reproducible statistical analysis.
+
+These experiments are planned. The existing dashboards and usage records provide the foundation for collecting results.
+
+## Future work
+
+### Distributed architecture
+
+The current modular monolith is the baseline for future experiments with distributed execution. The proposed evolution is to extract the generation and preview-management workloads into independently scalable services while retaining a unified client-facing API.
+
+| Planned improvement | Motivation |
+| --- | --- |
+| Separate generation workers | Scale LLM and tool workloads independently of HTTP requests and preview management. |
+| Dedicated build and preview service | Isolate pod orchestration, build verification, route management and cleanup. |
+| Durable asynchronous jobs | Use a queue or stream with explicit job states, acknowledgements and bounded retries so work can recover from worker restarts. |
+| Reliable event delivery | Preserve generation IDs and event ordering across services. Use idempotent consumers and durable state transitions to handle retries and duplicate deliveries. |
+| Production deployment | Target GKE with CI/CD, published container images or a separately hosted frontend, managed credentials, resource limits, authenticated preview access and health-based scaling. |
+
+One research direction is to compare the existing monolith and a distributed implementation under concurrent generation workloads, measuring queueing delay, throughput, failure recovery and operational cost. Service separation and production deployment remain future work.
+
+### Agent reliability and efficiency
+
+- Experiment with context compaction, selective retrieval and detection of redundant tool calls.
+- Evaluate repair strategies against both build checks and functional tests.
+- Study token-aware scheduling and model selection under different budget and latency constraints.
+- Extend the current telemetry into a reproducible generation-level and tool-level research dataset.
+
+### Product and platform
+
+- Add user-facing usage dashboards, subscription management and token-limit enforcement.
+- Introduce chat memory with explicit context limits.
+- Strengthen preview access controls and isolation for multi-tenant production use.
+- Expand automated integration and concurrency tests for generation, deployment and cleanup.
 
 ## References
 
