@@ -1,0 +1,201 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Prompt2App · 3D architecture</title>
+<style>
+* { box-sizing:border-box }
+body { margin:0; background:#090f1d; color:#edf3ff; font:16px/1.55 system-ui,sans-serif }
+main { max-width:1400px; margin:auto; padding:clamp(14px,3vw,42px) }
+header,nav,.tools { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+header { justify-content:space-between; margin-bottom:24px }
+h1,h2,p { margin:0 }
+h1 { font-size:clamp(22px,3vw,32px); letter-spacing:-.045em }
+h2 { font-size:23px; letter-spacing:-.035em; margin:10px 0 }
+a { color:#8be7e1; text-underline-offset:4px }
+button { font:inherit; font-size:14px; border:1px solid #344360; color:#dce6fc; background:#131f36; border-radius:9px; padding:8px 14px; cursor:pointer }
+button:hover { border-color:#8be7e1 }
+button[aria-pressed=true] { color:#081a25; background:#81e5d7; border-color:#81e5d7; font-weight:650 }
+article { display:grid; grid-template-columns:minmax(0,1fr) 300px; border-radius:18px; border:1px solid #2b3955; overflow:hidden; background:#101a30 }
+section { background:radial-gradient(ellipse at 50% 45%,#172844,#0a1120 80%); min-width:0 }
+svg { display:block; width:100%; touch-action:none; cursor:grab; user-select:none }
+svg:active { cursor:grabbing }
+svg text { font-family:system-ui,sans-serif; pointer-events:none }
+.node { cursor:pointer }
+.node:hover rect, .node:focus rect { stroke:white; stroke-width:2.5 }
+aside { border-left:1px solid #2b3955; padding:26px 22px }
+aside p,.tools { color:#b4c5df; font-size:14px }
+small { font:600 12px ui-monospace,monospace; letter-spacing:.08em; color:#86e7da }
+ol { padding-left:22px; font-size:14px }
+li { padding:6px 0 6px 4px }
+li::marker { color:#86e7da; font-weight:bold }
+.tools { padding:10px 16px 16px; justify-content:center }
+.tools span { margin-right:auto }
+.tools button { padding:5px 11px }
+@media(max-width:950px) { article { grid-template-columns:1fr } aside { border-top:1px solid #2b3955; border-left:none } }
+@media(max-width:600px) { section { overflow:auto } svg { min-width:650px; touch-action:pan-x pan-y } .tools { position:sticky; left:0 } }
+</style>
+</head>
+<body>
+<main>
+<header><h1>Prompt2App · 3D architecture</h1><nav aria-label="Highlight a flow"></nav></header>
+<article>
+<section>
+<svg viewBox="0 0 940 610" tabindex="0" aria-label="Local architecture. Use arrow keys to rotate or select a service for details.">
+<defs>
+<marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#94f6e7"/></marker>
+</defs>
+<g id="space"></g>
+</svg>
+<div class="tools"><span>Drag to rotate · Select a service</span>
+<button aria-label="Rotate left" data-turn="-1">↶</button><button aria-label="Rotate right" data-turn="1">↷</button>
+<button id="reset">Reset view</button></div>
+</section>
+<aside aria-live="polite"><small id="topic"></small><h2></h2><p></p><ol></ol><a id="more"></a></aside>
+</article>
+</main>
+<script>
+// World coordinates describe the local deployment. The camera rotates around its center.
+const tiers = [
+  {name:'Browser & provider', y:205, color:'#79d4ff'},
+  {name:'Kind · Kubernetes', y:0, color:'#74e6cd'},
+  {name:'Docker Compose', y:-205, color:'#c7a6ff'}
+];
+const services = {
+  editor: [0,'React editor','Browser','The editor receives chat events from Spring Boot. Its preview iframe loads a separate project hostname.'],
+  ai: [0,'AI model','External API','Spring AI supplies the file tree and tools. The model can request existing source files during generation.'],
+  proxy: [1,'Reverse proxy','Node.js','The proxy looks up the project hostname in Redis. It forwards HTTP and hot reload traffic to Vite. Missing routes return HTTP 404.'],
+  redis: [1,'Redis','Routes and locks','Routes expire after inactivity. A separate lock coordinates deployment, project deletion and cleanup.'],
+  api: [1,'Spring Boot','API and workers','The backend checks permissions, streams replies, saves edits and manages pods through the Kubernetes API.'],
+  pod: [1,'Preview pod','Vite and syncer','A read-only syncer mirrors the project into a shared workspace. The runner checks TypeScript, builds the app and serves it on port 5173.'],
+  web: [2,'Nginx','Editor assets','Nginx serves the compiled editor at localhost:5173. The React code runs in the browser.'],
+  db: [2,'PostgreSQL','Application data','The database stores project membership, chat history, file metadata and model usage.'],
+  files: [2,'MinIO','Source files','The backend saves project files here. Their contents survive preview pod deletion.']
+};
+// Each route has a direction, a short action and one or more walkthroughs.
+const links = [
+  ['web','editor','Serve editor assets','Overview'],
+  ['editor','api','Send prompt','Generate'],
+  ['api','ai','Request edits','Generate'],
+  ['api','db','Save chat and metadata','Generate'],
+  ['api','files','Write project files','Generate'],
+  ['api','redis','Acquire the project lock','Deploy'],
+  ['api','pod','Run build via Kubernetes','Deploy'],
+  ['pod','files','Sync project files','Deploy'],
+  ['editor','proxy','Open project URL','Preview'],
+  ['proxy','redis','Look up hostname','Preview'],
+  ['proxy','pod','Forward to Vite','Preview']
+];
+const flows = {
+  Overview:['Local stack','Select a service to see its connections. Each arrow points from the caller to the service it uses.', ['The browser runs the editor and contacts Spring Boot.','Kind runs the backend, routing and preview workloads.','Compose serves editor assets and persists files and data.'],'system'],
+  Generate:['Generate an app','The editor sends a prompt over the chat API.', ['Spring Boot asks the model for changes and runs file tools as needed.','Generated files go to MinIO. Chat events and file metadata go to PostgreSQL.','A saved edit triggers deployment. A text-only answer ends the stream.'],'generation'],
+  Deploy:['Build and deploy','Manual runs and automatic builds share the same deployment path.', ['Take the project lock in Redis. Reuse a healthy pod or claim an idle one.','Sync files from MinIO, install dependencies if needed and run the checks.','Once Vite responds, register its address in Redis. Return the preview URL.'],'deployment'],
+  Preview:['Open a preview','The browser loads a project URL on port 8090.', ['The proxy looks up the hostname in Redis.','A live route sends HTTP and WebSocket traffic to Vite. A missing route returns 404.','Reported activity renews a live route. Status polling leaves the timer alone.'],'previews']
+};
+const svg = document.querySelector('svg');
+const scene = document.querySelector('#space');
+// Keep neighbors close in the default view. Depth separates the rows as the camera turns.
+const placement = {
+  web: [-339, 185, -65], editor: [-82, 185, -65], ai: [185, 185, -65],
+  proxy: [-340, 0, 0], redis: [-115, 0, 0], api: [110, 0, 0], db: [335, 0, 0],
+  pod: [-330, -175, 75], files: [105, -175, 75]
+};
+let yaw, pitch, mode='Overview', selected=null;
+function resetCamera() { yaw=-0.18; pitch=0.29; }
+resetCamera();
+function project(x,y,z) {
+  const u=x*Math.cos(yaw)-z*Math.sin(yaw);
+  const v=x*Math.sin(yaw)+z*Math.cos(yaw);
+  const depth=v*Math.cos(pitch)+y*Math.sin(pitch);
+  const scale=2300/(2300-depth);
+  return {x:470+u*scale,y:280+(v*Math.sin(pitch)-y*Math.cos(pitch))*scale,depth,scale};
+}
+function draw() {
+  const parts=[];
+  const headings=[];
+  const points={};
+  const active=links.filter(([a,b,,flow])=>selected ? a===selected || b===selected : mode==='Overview' || flow===mode);
+  const visible=new Set(active.flatMap(([a,b])=>[a,b]));
+  tiers.forEach((tier,i)=>{
+    const x=[68,365,655][i];
+    headings.push(`<circle cx="${x}" cy="560" r="6" fill="${tier.color}"/><text x="${x+15}" y="566" fill="${tier.color}" font-size="17" font-weight="550">${tier.name}</text>`);
+  });
+  for(const [id,position] of Object.entries(placement)) points[id]=project(...position);
+  for(const [from,to] of active) {
+    const a=points[from], b=points[to];
+    const mx=(a.x+b.x)/2;
+    const my=(a.y+b.y)/2;
+    const inset=Math.min(84*b.scale/Math.abs(mx-b.x), (my>b.y?40:33)*b.scale/Math.abs(my-b.y),0.97);
+    const endX=b.x+(mx-b.x)*inset, endY=b.y+(my-b.y)*inset;
+    parts.push('<path d="M'+a.x+' '+a.y+' Q'+mx+' '+my+' '+endX+' '+endY+'" fill="none" stroke="#94f6e7" stroke-opacity=".72" stroke-width="2" marker-end="url(#arrow)"/>');
+  }
+  for(const id of Object.keys(points).sort((a,b)=>points[a].depth-points[b].depth)) {
+    const p=points[id], [tier,name,role]=services[id], color=tiers[tier].color;
+    parts.push(`<g class="node" data-id="${id}" tabindex="0" role="button" aria-label="${name}" opacity="${visible.has(id)?1:.42}" transform="translate(${p.x} ${p.y}) scale(${p.scale})">
+      <rect x="-79" y="-21" width="158" height="56" rx="11" fill="#080d18" stroke="${color}" stroke-opacity=".4"/>
+      <rect x="-79" y="-28" width="158" height="56" rx="11" fill="${selected===id?'#30465e':'#132239'}" stroke="${color}"/>
+      <text text-anchor="middle" y="-4" fill="#f3f6fc" font-size="16" font-weight="650">${name}</text>
+      <text text-anchor="middle" y="16" fill="${color}" font-size="13">${role}</text></g>`);
+  }
+  scene.innerHTML=headings.concat(parts).join('');
+}
+function show() {
+  const [title,intro,steps,diagram]=flows[mode];
+  const service=services[selected];
+  document.querySelector('#topic').textContent=service?tiers[service[0]].name:'REQUEST FLOW';
+  document.querySelector('h2').textContent=service?service[1]:title;
+  document.querySelector('aside p').textContent=service?service[3]:intro;
+  const items=service?links.filter(([a,b])=>a===selected||b===selected).map(([a,b,action])=>services[a][1]+' → '+services[b][1]+' · '+action):steps;
+  document.querySelector('ol').replaceChildren(...items.map(item=>{
+    const li=document.createElement('li'); li.textContent=item; return li;
+  }));
+  const more=document.querySelector('#more');
+  more.href=(service?'system':diagram)+'.html';
+  more.textContent=service||mode==='Overview'?'Explore the source map →':'Open flowchart →';
+  document.querySelectorAll('nav button').forEach(button=>button.setAttribute('aria-pressed',!selected&&mode===button.textContent));
+  draw();
+}
+for(const name of Object.keys(flows)) {
+  const button=document.createElement('button');
+  button.textContent=name;
+  button.onclick=()=>{mode=name;selected=null;show()};
+  document.querySelector('nav').append(button);
+}
+function rotate(x,y) {
+  yaw+=x;
+  pitch=Math.max(-.68,Math.min(.68,pitch+y));
+  draw();
+}
+let drag;
+svg.onpointerdown=event=>{
+  drag={x:event.clientX,y:event.clientY,node:event.target.closest('.node')?.dataset.id};
+  svg.setPointerCapture(event.pointerId);
+};
+svg.onpointermove=event=>{
+  if(!drag)return;
+  const dx=event.clientX-drag.x, dy=event.clientY-drag.y;
+  if(!drag.moved && Math.hypot(dx,dy)<4)return;
+  drag.moved=true;
+  rotate(dx*.007,dy*.005);
+  drag.x=event.clientX; drag.y=event.clientY;
+};
+svg.onpointercancel=()=>{drag=null};
+svg.onpointerup=()=>{
+  if(drag&&!drag.moved){selected=drag.node===selected?null:drag.node;show()}
+  drag=null;
+};
+svg.onkeydown=event=>{
+  const turns={ArrowLeft:[-.12,0],ArrowRight:[.12,0],ArrowDown:[0,.08],ArrowUp:[0,-.08]};
+  if(turns[event.key]){event.preventDefault();svg.focus();rotate(...turns[event.key])}
+  if((event.key==='Enter'||event.key===' ')&&event.target.dataset.id){
+    event.preventDefault();const id=event.target.dataset.id;
+    selected=selected===id?null:id;show();scene.querySelector('[data-id="'+id+'"]').focus();
+  }
+};
+document.querySelectorAll('[data-turn]').forEach(button=>button.onclick=()=>rotate(Number(button.dataset.turn)*.25,0));
+document.querySelector('#reset').onclick=()=>{selected=null;resetCamera();show()};
+show();
+</script>
+</body>
+</html>
