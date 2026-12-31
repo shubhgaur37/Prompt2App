@@ -12,6 +12,8 @@ import com.Shubh.Projects.Prompt2App.llm.advisors.FileTreeAdvisor;
 import com.Shubh.Projects.Prompt2App.llm.advisors.BuildErrorContextAdvisor;
 import com.Shubh.Projects.Prompt2App.llm.advisors.TelemetryAdvisor;
 import com.Shubh.Projects.Prompt2App.service.TelemetryService;
+import com.Shubh.Projects.Prompt2App.service.GenerationMetrics;
+import com.Shubh.Projects.Prompt2App.service.GenerationMetrics.Outcome;
 import io.micrometer.tracing.Tracer;
 import com.Shubh.Projects.Prompt2App.llm.tools.CodeGenerationTools;
 import com.Shubh.Projects.Prompt2App.repository.ChatMessageRepository;
@@ -31,6 +33,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
+import reactor.core.publisher.SignalType;
 import reactor.core.scheduler.Schedulers;
 
 import java.time.Duration;
@@ -60,6 +63,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
     LLMResponseParser llmResponseParser;
 
     ChatMessageRepository chatMessageRepository;
+    GenerationMetrics metrics;
 
     static final int MAX_REPAIR_ATTEMPTS = 1;
 
@@ -74,6 +78,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         Long userMessageId;
         Long assistantMessageId;
         int nextSequence = 1;
+        volatile Outcome outcome = Outcome.FAILED;
     }
 
     @Override
@@ -93,7 +98,17 @@ public class AIGenerationServiceImpl implements AIGenerationService {
         GenerationContext context = new GenerationContext(chatSession, userPrompt,
                 span == null ? null : span.context().traceId(), generationId, invocationOrder);
 
-        return generateAttempt(context, null, 0)
+        // Start one timer per subscribed user request. Tool rounds and automatic repairs
+        // run inside it, so the final outcome reflects whether a preview could be deployed.
+        return Flux.defer(() -> {
+                    var sample = metrics.generationStarted();
+                    return Flux.defer(() -> generateAttempt(context, null, 0))
+                            .doFinally(signal -> {
+                                Outcome outcome = signal == SignalType.CANCEL ? Outcome.CANCELLED :
+                                        signal == SignalType.ON_ERROR ? Outcome.FAILED : context.outcome;
+                                metrics.generationFinished(sample, outcome, context.invocationOrder.get());
+                            });
+                })
                 .doOnCancel(() -> log.info("Generation cancelled | projectId={} generationId={}",
                         projectId, context.generationId))
                 .doOnError(error -> log.error("AI generation failed for project {}", projectId, error));
@@ -110,10 +125,10 @@ public class AIGenerationServiceImpl implements AIGenerationService {
             // Context belongs to this repair request. Spring AI keeps that context during tool rounds.
             advisorParams.put(BuildErrorContextAdvisor.BUILD_ERROR, deploymentError);
         }
-        CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId);
+        CodeGenerationTools codeGenerationTools = new CodeGenerationTools(projectFileService, projectId, metrics);
         // Each attempt measures its own usage. The generation ID and counter stay shared across repairs.
         TelemetryAdvisor telemetryAdvisor = new TelemetryAdvisor(telemetryService, context.chatSession,
-                context.traceId, context.generationId, context.invocationOrder);
+                context.traceId, context.generationId, context.invocationOrder, metrics);
 
         long startNanos = System.nanoTime();
         // -1 means no text has arrived. Each attempt has its own timer and response buffer.
@@ -140,6 +155,7 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                 .doOnNext(content -> {
                     if (!content.isEmpty() && firstTextMillis.compareAndSet(-1L, elapsedMillis(startNanos))) {
                         log.info("First AI text received | ttftMs={}", firstTextMillis.get());
+                        if (repairAttempt == 0) metrics.firstText(firstTextMillis.get());
                     }
                     llmResponseBuffer.append(content);
                 })
@@ -171,7 +187,11 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                     }
                     // Conversation-only answers use MESSAGE with phase "completed" and contain no FILE_EDIT.
                     // An automatic repair without file edits cannot proceed to another build.
-                    if (repairAttempt == 0) return Flux.empty();
+                    if (repairAttempt == 0) {
+                        context.outcome = Outcome.NO_EDITS;
+                        return Flux.empty();
+                    }
+                    context.outcome = Outcome.BUILD_FAILED;
                     return Flux.just(llmResponseParser.platformEvent("build-failed", "No file changes were produced by the repair."));
                 }));
     }
@@ -179,9 +199,12 @@ public class AIGenerationServiceImpl implements AIGenerationService {
     private Flux<String> handleBuildResult(GenerationContext context, int repairAttempt,
                                                     BuildErrorResolverService.BuildResult deploymentResult) {
         // A non-null preview URL confirms deployment succeeded. The frontend receives it through SSE.
+        metrics.buildFinished(repairAttempt, deploymentResult.successful(), deploymentResult.repairable());
         if (deploymentResult.successful()) {
+            context.outcome = repairAttempt == 0 ? Outcome.SUCCEEDED : Outcome.REPAIRED;
             return Flux.just(llmResponseParser.platformEvent("preview", deploymentResult.previewUrl()));
         }
+        context.outcome = Outcome.BUILD_FAILED;
         // The resolver classifies the error as repairable; also check whether retries remain.
         boolean canAttemptRepair = deploymentResult.repairable() && repairAttempt < MAX_REPAIR_ATTEMPTS;
         // The original chat has already committed. Save a BUILD_ERROR for every failed deployment.
@@ -202,7 +225,10 @@ public class AIGenerationServiceImpl implements AIGenerationService {
                     // file tree and build diagnostics are added once before entering the tool loop.
                     return Flux.just(repairTag,
                                     llmResponseParser.platformEvent("status", "REPAIRING"))
-                            .concatWith(generateAttempt(context, deploymentError, repairAttempt + 1))
+                            .concatWith(Flux.defer(() -> {
+                                metrics.repairStarted();
+                                return generateAttempt(context, deploymentError, repairAttempt + 1);
+                            }))
                             .onErrorResume(error -> {
                                 log.error("Automatic repair failed | generationId={}", context.generationId, error);
                                 return Flux.just(llmResponseParser.platformEvent("build-failed", "Automatic repair failed."));

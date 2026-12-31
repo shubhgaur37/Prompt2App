@@ -18,6 +18,8 @@ import com.Shubh.Projects.Prompt2App.service.BuildErrorResolverService;
 import com.Shubh.Projects.Prompt2App.service.ChatService;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
 import com.Shubh.Projects.Prompt2App.service.TelemetryService;
+import com.Shubh.Projects.Prompt2App.service.GenerationMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.tracing.Tracer;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -96,9 +98,11 @@ class AIGenerationRepairTest {
                         .metadata(ChatResponseMetadata.builder().usage(new DefaultUsage(20, 5, 25)).build()).build());
             }
         };
+        var registry = new SimpleMeterRegistry();
+        var metrics = spy(new GenerationMetrics(registry));
         var service = new AIGenerationServiceImpl(sessions, files, resolver, chatService, ChatClient.create(model),
                 auth, new FileTreeAdvisor(files), new BuildErrorContextAdvisor(), telemetry, tracer,
-                new LLMResponseParser(), messages);
+                new LLMResponseParser(), messages, metrics);
 
         List<String> stream = service.streamResponse("Build a todo app", 3L).collectList().block(Duration.ofSeconds(5));
         assertNotNull(stream);
@@ -139,5 +143,16 @@ class AIGenerationRepairTest {
         }
         verify(resolver, times(2)).build(3L, 7L);
         verify(messages, times(1)).saveAll(anyList());
+        assertEquals(1, registry.get("prompt2app.generation.started").counter().count());
+        assertEquals(1, registry.get("prompt2app.generation.repairs").counter().count());
+        assertEquals(1, registry.get("prompt2app.generation.first_text").timer().count());
+        assertEquals(3, registry.get("prompt2app.llm.calls").tag("status", "completed").counter().count());
+        assertEquals(1, registry.get("prompt2app.generation.build_attempts")
+                .tags("attempt", "initial", "outcome", "repairable_failure").counter().count());
+        assertEquals(1, registry.get("prompt2app.generation.build_attempts")
+                .tags("attempt", "repair", "outcome", repairSucceeds ? "succeeded" : "repairable_failure").counter().count());
+        // The terminal observation runs in doFinally, which can follow the downstream completion signal.
+        verify(metrics, timeout(1000)).generationFinished(any(), eq(repairSucceeds
+                ? GenerationMetrics.Outcome.REPAIRED : GenerationMetrics.Outcome.BUILD_FAILED), eq(3));
     }
 }

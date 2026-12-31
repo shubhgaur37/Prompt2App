@@ -3,6 +3,7 @@ package com.Shubh.Projects.Prompt2App.llm.advisors;
 import com.Shubh.Projects.Prompt2App.entity.ChatSession;
 import com.Shubh.Projects.Prompt2App.entity.UsageLog;
 import com.Shubh.Projects.Prompt2App.service.TelemetryService;
+import com.Shubh.Projects.Prompt2App.service.GenerationMetrics;
 import lombok.RequiredArgsConstructor;
 import org.springframework.ai.chat.client.ChatClientRequest;
 import org.springframework.ai.chat.client.ChatClientResponse;
@@ -25,6 +26,7 @@ public class TelemetryAdvisor implements StreamAdvisor {
     private final String traceId;
     private final UUID generationId;
     private final AtomicInteger invocationOrder;
+    private final GenerationMetrics metrics;
 
     private MessageTokens totalTokens;
 
@@ -62,9 +64,9 @@ public class TelemetryAdvisor implements StreamAdvisor {
                 // 3. asyncComplete: on normal completion, add this round to the totals and save it.
                 usageLogBuilder -> completed(usageLogBuilder.status(UsageLog.Status.COMPLETED).build()),
                 // 4. asyncError: on stream failure, save any usage received before the error.
-                (usageLogBuilder, error) -> telemetryService.record(usageLogBuilder.status(UsageLog.Status.FAILED).build()),
+                (usageLogBuilder, error) -> record(usageLogBuilder.status(UsageLog.Status.FAILED).build()),
                 // 5. asyncCancel: e.g. the SSE client disconnects and cancellation reaches this round.
-                usageLogBuilder -> telemetryService.record(usageLogBuilder.status(UsageLog.Status.CANCELLED).build()));
+                usageLogBuilder -> record(usageLogBuilder.status(UsageLog.Status.CANCELLED).build()));
     }
 
     // Both synchronized methods lock this attempt's advisor. The read-modify-write is atomic
@@ -78,7 +80,13 @@ public class TelemetryAdvisor implements StreamAdvisor {
             totalTokens = new MessageTokens(add(totalTokens.input(), usageLogPerCall.getPromptTokens()),
                     add(totalTokens.output(), usageLogPerCall.getCompletionTokens()));
         }
-        return telemetryService.record(usageLogPerCall);
+        return record(usageLogPerCall);
+    }
+
+    private Mono<Void> record(UsageLog call) {
+        // Both the metrics and database receive the same final per-call usage snapshot.
+        metrics.modelCallFinished(call);
+        return telemetryService.record(call);
     }
 
     private Integer add(Integer previous, Integer current) {

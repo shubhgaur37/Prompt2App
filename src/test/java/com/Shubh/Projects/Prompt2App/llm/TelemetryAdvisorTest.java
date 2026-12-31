@@ -7,6 +7,8 @@ import org.mapstruct.factory.Mappers;
 import com.Shubh.Projects.Prompt2App.entity.UsageLog;
 import com.Shubh.Projects.Prompt2App.llm.advisors.TelemetryAdvisor;
 import com.Shubh.Projects.Prompt2App.service.TelemetryService;
+import com.Shubh.Projects.Prompt2App.service.GenerationMetrics;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.Test;
 import org.springframework.ai.chat.client.ChatClient;
 import org.springframework.ai.chat.messages.AssistantMessage;
@@ -40,8 +42,10 @@ class TelemetryAdvisorTest {
     private final ChatSession chatSession = new ChatSession();
     private final UUID generationId = UUID.randomUUID();
     private final AtomicInteger invocationOrder = new AtomicInteger();
+    private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    private final GenerationMetrics metrics = new GenerationMetrics(registry);
     private final TelemetryAdvisor telemetryAdvisor = new TelemetryAdvisor(telemetryService, chatSession, "trace-1",
-            generationId, invocationOrder);
+            generationId, invocationOrder, metrics);
 
     private ChatClient.ChatClientRequestSpec request(Supplier<Flux<ChatResponse>> responses) {
         return request(telemetryAdvisor, responses);
@@ -85,6 +89,9 @@ class TelemetryAdvisorTest {
         assertEquals(90L, rows.getLast().getCachedTokens());
         assertEquals("trace-1", rows.getLast().getTraceId());
         assertEquals(new TelemetryAdvisor.MessageTokens(300, 10), telemetryAdvisor.messageTokens());
+        assertEquals(2, registry.get("prompt2app.llm.calls").tag("status", "completed").counter().count());
+        assertEquals(300, registry.get("prompt2app.llm.tokens").tag("kind", "input").counter().count());
+        assertEquals(90, registry.get("prompt2app.llm.tokens").tag("kind", "cached_input").counter().count());
     }
 
     @Test
@@ -93,7 +100,7 @@ class TelemetryAdvisorTest {
                 .stream().chatResponse().blockLast(Duration.ofSeconds(5));
 
         TelemetryAdvisor repairTelemetryAdvisor = new TelemetryAdvisor(telemetryService, chatSession, "trace-2",
-                generationId, invocationOrder);
+                generationId, invocationOrder, metrics);
         assertEquals(new TelemetryAdvisor.MessageTokens(null, null), repairTelemetryAdvisor.messageTokens());
         request(repairTelemetryAdvisor, () -> Flux.just(usage(200, 90L)))
                 .stream().chatResponse().blockLast(Duration.ofSeconds(5));

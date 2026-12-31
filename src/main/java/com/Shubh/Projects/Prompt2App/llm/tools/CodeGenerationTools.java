@@ -3,6 +3,7 @@ package com.Shubh.Projects.Prompt2App.llm.tools;
 import com.Shubh.Projects.Prompt2App.dto.project.file.FileContentResponse;
 import com.Shubh.Projects.Prompt2App.errors.ResourceNotFoundException;
 import com.Shubh.Projects.Prompt2App.service.ProjectFileService;
+import com.Shubh.Projects.Prompt2App.service.GenerationMetrics;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
@@ -12,6 +13,8 @@ import org.springframework.ai.tool.annotation.ToolParam;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Create one instance per generation request. Spring would share a default
@@ -25,6 +28,8 @@ import java.util.List;
 public class CodeGenerationTools {
     ProjectFileService projectFileService;
     Long projectId;
+    GenerationMetrics metrics;
+    Set<List<String>> seenReadBatches = ConcurrentHashMap.newKeySet();
 
     // TODO: Limit tool calls and file reads per generation to bound repeated reads and token usage.
     @Tool(name = "Read_Files", description = """
@@ -40,6 +45,11 @@ public class CodeGenerationTools {
             List<String> paths) {
 
         log.info("Read_Files invoked | projectId={} requested={}", projectId, paths.size());
+        // Count repeated requests for the same set of paths within this attempt.
+        // A new repair attempt gets a fresh set because its saved files may have changed.
+        List<String> batch = paths.stream().map(path -> path.startsWith("/") ? path.substring(1) : path)
+                .distinct().sorted().toList();
+        metrics.fileReadStarted(paths.size(), !seenReadBatches.add(batch));
         List<String> result = new ArrayList<>();
         int missing = 0;
 
@@ -55,6 +65,7 @@ public class CodeGenerationTools {
             } catch (ResourceNotFoundException e) {
                 // Keep one result per requested path and continue reading the rest of the batch.
                 missing++;
+                metrics.fileReadMissing();
                 // A model-supplied CR or LF could make one warning look like multiple log entries.
                 // Sanitize only the log value so the model can identify the exact path it requested.
                 String logPath = path.replace('\r', '_').replace('\n', '_');
