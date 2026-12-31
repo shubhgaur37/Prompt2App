@@ -109,17 +109,23 @@ spring:
   # Spring AI related config
   ai:
     openai:
+      # Spring AI uses the same API key setting for OpenAI-compatible providers.
       api-key: ${OPENAI_API_KEY}
-      # The SDK appends /responses to this base URL.
-      base-url: https://api.openai.com/v1
+      # The SDK appends /responses or /chat/completions to the selected base URL.
+      base-url: ${LLM_BASE_URL:https://api.openai.com/v1}
+      # Allow long code generations on either API while keeping calls below the MVC timeout.
+      timeout: 5m
       chat:
         # gpt-6.2-sol requires the Responses API to use reasoning and function tools together.
-        api: responses
+        # OpenRouter can use chat-completions with a provider-qualified model ID.
+        api: ${LLM_API_MODE:responses}
+        model: ${LLM_MODEL:gpt-6.2-sol}
+        temperature: 0.2
+        # Request the final usage snapshot for the existing per-call telemetry advisor.
+        stream-options:
+          include-usage: true
       responses:
-        # Spring AI defaults to 60s per OpenAI call, even while tokens arrive.
-        # Allow longer generations while keeping each call below the MVC timeout.
-        timeout: 5m
-        model: gpt-6.2-sol
+        model: ${LLM_MODEL:gpt-6.2-sol}
         reasoning-effort: low
 jwt:
   secret-key: ${JWT_SECRET_KEY}

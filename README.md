@@ -8,9 +8,10 @@ Install Docker Desktop, a Java 21 or newer JDK, Node.js 22 with npm, Kind, kubec
 
 On Windows, use a WSL 2 Linux terminal with [Docker Desktop's WSL integration](https://docs.docker.com/desktop/features/wsl/) enabled. Install the development tools in that Linux environment and run the same Bash script there.
 
-```text
-Prompt2App/
-Prompt2AppFrontend/
+```bash
+git clone -b prod https://github.com/shubhgaur37/Prompt2App.git
+git clone -b prod https://github.com/shubhgaur37/Prompt2AppFrontend.git
+cd Prompt2App
 ```
 
 From the backend directory, run:
@@ -72,7 +73,39 @@ docker compose -f compose/compose.yaml stop
 docker stop prompt2app-execution-control-plane
 ```
 
+## Optional OpenRouter provider
+
+Spring AI uses the same `OPENAI_API_KEY` setting for both providers. Put your OpenRouter key in that setting in `compose/backend.env` (or export it for a single run), then select the OpenRouter endpoint and model.
+
+```bash
+LLM_BASE_URL=https://openrouter.ai/api/v1 \
+LLM_API_MODE=chat-completions \
+LLM_MODEL=particle-ai/particle-1:free \
+./scripts/start-local.sh
+```
+
+If you keep an OpenRouter key under a separate variable in your shell, you can also prefix the command with `OPENAI_API_KEY="$OPENROUTER_API_KEY"` to override the key for that run.
+
+The script saves settings supplied on the first run in the Git-ignored `compose/backend.env`. On later runs, explicitly supplied shell settings override saved provider settings for that startup. To return to OpenAI, use an OpenAI key and the default OpenAI endpoint, Responses API and model. See [the example settings](compose/backend.env.example) for persistent configuration.
+
+**Model compatibility**
+
+- Select a model that supports streaming and function tools. Prompt2App also requests token usage in streaming responses. Providers may omit some usage fields, including cached tokens.
+- Models differ in supported API endpoints and sampling parameters. Chat Completions uses temperature 0.2, while reasoning models using Responses may reject temperature and use reasoning effort instead. Adjust the relevant Spring AI settings if a chosen model requires different options.
+- Check the provider's model catalog for current pricing and capability support. Free endpoints can be rate limited or temporarily unavailable.
+
+| Model | Isolated integration test |
+| --- | --- |
+| `particle-ai/particle-1:free` | Passed streaming, tool calling and usage reporting |
+| `z-ai/glm-5.3:free` | Upstream HTTP 429 |
+| `google/gemma-4-26b-a4b-it:free` | Upstream HTTP 429 |
+| `recursive/flint-v1.1:free` | No completed response before the probe was stopped |
+
+OpenAI's default Responses configuration was also verified to initialize correctly without a live paid request.
+
 ## Local architecture
+
+[Interactive architecture and system flows](https://shubhgaur37.github.io/Prompt2App/) · [Research motivation and roadmap](https://github.com/shubhgaur37/Prompt2App/blob/dev/README.md#research-motivation)
 
 Docker Compose runs the React frontend, PostgreSQL and MinIO. Kind runs Spring Boot, Redis, the reverse proxy and two warm preview pods. Spring Boot uses a namespace-scoped ServiceAccount to manage the pods. The preview syncer has its own read-only MinIO account. The browser communicates with the backend and project previews through the forwarded ports.
 
@@ -94,15 +127,22 @@ The startup script checks for conflicting API and preview ports before starting 
 
 To investigate a generation, open the [AI usage dashboard](http://localhost:3000/d/prompt2app-ai-usage) and click a Trace ID in the invocation table. In Tempo, the log icon beside a span opens its related Loki logs. Expanding a log line shows an Open trace link back to Tempo.
 
-## Publishing images later
+## Build the images locally
 
-The three locally built images are `prompt2app-backend:local`, `prompt2app-frontend:local` and `preview-reverse-proxy:latest`. The preview runner and syncer already use existing public images. To make the local setup faster for other developers, publish versioned builds of our three images to a Docker registry. For example:
+The startup script builds all three images automatically. To build them manually from the sibling checkouts:
 
 ```bash
-docker tag prompt2app-backend:local YOUR_DOCKER_HUB_USER/prompt2app-backend:v1
-docker push YOUR_DOCKER_HUB_USER/prompt2app-backend:v1
+cd ../Prompt2AppFrontend
+npm ci
+VITE_API_BASE_URL=http://localhost:8080 VITE_PREVIEW_DOMAIN=localhost npm run build
+docker build -t prompt2app-frontend:local .
+cd ../Prompt2App
+./mvnw --batch-mode -DskipTests package
+docker build -t prompt2app-backend:local .
+docker build -t preview-reverse-proxy:latest proxy
+./scripts/start-local.sh --skip-build
 ```
 
-Repeat for the frontend and reverse proxy. Other developers can pull those versions and tag them with the local image names, then use `./scripts/start-local.sh --skip-build`. Publish the images only after verifying the local configuration and keeping credentials out of the build context. For users on different CPU architectures, publish multi-platform versions later.
+For production, a GKE deployment with CI/CD and independently published images or hosted frontend remains planned.
 
 See [learnings/README.md](learnings/README.md) for the implementation history, design decisions and verification details.

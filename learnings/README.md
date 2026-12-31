@@ -3806,6 +3806,30 @@ ORDER BY path;
 
 4. For a soft-delete rehearsal, use a separate disposable fixture. Compare the four phase 7 checks before and after deletion. Keep the initial data available if you need to reproduce a failed save.
 
+## Model provider selection and OpenRouter verification
+
+OpenRouter exposes an OpenAI-compatible API. Spring AI can use the same API key property and chat client infrastructure for both providers. We keep one credential setting, `OPENAI_API_KEY`, and select the provider with three optional environment variables.
+
+| Setting | OpenAI default | OpenRouter example |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | OpenAI credential | OpenRouter credential |
+| `LLM_BASE_URL` | `https://api.openai.com/v1` | `https://openrouter.ai/api/v1` |
+| `LLM_API_MODE` | `responses` | `chat-completions` |
+| `LLM_MODEL` | `gpt-6.2-sol` | `particle-ai/particle-1:free` |
+
+The provider key must match the chosen endpoint. The startup script resolves explicitly supplied shell settings before preparing the Kubernetes Secret. Chat Completions uses temperature 0.2 for code generation, the Responses API uses low reasoning effort, and the timeout is five minutes. These remain application defaults to keep provider switching simple.
+
+```mermaid
+flowchart LR
+    A[Spring AI ChatClient] --> B{Configured API mode}
+    B -->|responses default| C[OpenAI Responses]
+    B -->|chat-completions| D[OpenRouter coding model]
+    C --> E[Tool calling and telemetry advisors]
+    D --> E
+```
+
+**Verification (31 December 2026).** An isolated Spring context loaded the application's actual configuration and confirmed that the default creates an OpenAI Responses chat model, without sending a paid request. The free Particle-1 coding model then streamed six response chunks, called a synthetic file-reading tool once and returned the expected result. The existing TelemetryAdvisor recorded two completed invocations (414 and 442 total tokens). A second run using only the simplified provider settings also passed (420 and 449 total tokens). GLM-5.3 and Gemma-4 returned upstream HTTP 429 errors during testing. Flint did not complete before the isolated probe was stopped. Availability of free models can vary, and models may support different endpoints, tool calling, sampling options and usage fields. This verifies model integration, streaming, tool execution and usage reporting. The full generation, build and preview workflow was outside this isolated test.
+
 ## Keeping this guide incremental
 
 For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline b9df71f..HEAD` to find the next commits and extend the [ledger](history.md).

@@ -36,6 +36,7 @@ compose=(docker compose -f compose/compose.yaml)
 
 # Initialise local credentials once. Subsequent starts reuse the same keys
 # so stored data and existing login tokens continue to work.
+llm_settings=(LLM_BASE_URL LLM_API_MODE LLM_MODEL)
 scripts/setup-preview-access.sh --credentials-only
 if [[ ! -f compose/backend.env ]]; then
     umask 077
@@ -45,9 +46,27 @@ JWT_SECRET_KEY=$(openssl rand -hex 32)
 STRIPE_API_SECRET=${STRIPE_API_SECRET:-}
 STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET:-}
 EOF
+    # Preserve optional provider settings supplied on the first startup.
+    for setting in "${llm_settings[@]}"; do
+        if [[ -n "${!setting:-}" ]]; then
+            printf '%s=%s\n' "$setting" "${!setting}" >> compose/backend.env
+        fi
+    done
 fi
+# Keep explicit shell settings together when switching providers for one startup.
+override_names=()
+override_values=()
+for setting in OPENAI_API_KEY "${llm_settings[@]}"; do
+    if [[ -n "${!setting:-}" ]]; then
+        override_names+=("$setting")
+        override_values+=("${!setting}")
+    fi
+done
 # shellcheck source=/dev/null
 source compose/backend.env
+for ((i=0; i<${#override_names[@]}; i++)); do
+    printf -v "${override_names[i]}" '%s' "${override_values[i]}"
+done
 if [[ -z "${OPENAI_API_KEY:-}" || -z "${JWT_SECRET_KEY:-}" ]]; then
     echo "Set OPENAI_API_KEY and JWT_SECRET_KEY in compose/backend.env before starting." >&2
     exit 1
@@ -139,7 +158,13 @@ fi
 # shellcheck source=/dev/null
 source compose/minio.env
 {
-    cat compose/backend.env
+    # Write resolved provider settings once, without forwarding the spare vault key.
+    grep -vE '^(OPENAI_API_KEY|OPENROUTER_API_KEY|LLM_[A-Z_]+)=' compose/backend.env
+    for setting in OPENAI_API_KEY "${llm_settings[@]}"; do
+        if [[ -n "${!setting:-}" ]]; then
+            printf '\n%s=%s\n' "$setting" "${!setting}"
+        fi
+    done
     printf '\nMINIO_ROOT_USER=%s\nMINIO_ROOT_PASSWORD=%s\n' "$MINIO_ROOT_USER" "$MINIO_ROOT_PASSWORD"
 } | "${kube[@]}" create secret generic prompt2app-backend-secrets --from-env-file=/dev/stdin --dry-run=client -o yaml |
     "${kube[@]}" apply --server-side -f -
