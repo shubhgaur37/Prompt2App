@@ -13,6 +13,8 @@ import com.Shubh.Projects.Prompt2App.repository.ProjectMemberRepository;
 import com.Shubh.Projects.Prompt2App.repository.ProjectRepository;
 import com.Shubh.Projects.Prompt2App.repository.UserRepository;
 import com.Shubh.Projects.Prompt2App.security.AuthUtil;
+import com.Shubh.Projects.Prompt2App.security.SecurityExpressions;
+import com.Shubh.Projects.Prompt2App.service.PreviewLifecycleService;
 import com.Shubh.Projects.Prompt2App.service.ProjectService;
 import com.Shubh.Projects.Prompt2App.service.SubscriptionService;
 import io.minio.CopyObjectArgs;
@@ -22,9 +24,12 @@ import io.minio.MinioClient;
 import lombok.AccessLevel;
 import lombok.RequiredArgsConstructor;
 import lombok.experimental.FieldDefaults;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
@@ -52,6 +57,10 @@ public class ProjectServiceImpl implements ProjectService {
     ProjectMapper projectMapper;
     MinioClient minioClient;
     AuthUtil authUtil;
+    PreviewLifecycleService previewLifecycleService;
+    KubernetesDeploymentService kubernetesDeploymentService;
+    SecurityExpressions securityExpressions;
+    TransactionTemplate transactionTemplate;
 
     @Override
     @Transactional
@@ -186,11 +195,33 @@ public class ProjectServiceImpl implements ProjectService {
     }
 
     @Override
-    @Transactional
+    // Suspend the class-level transaction. The transaction below must commit
+    // inside the lock, before we reach finally and release it.
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
     @PreAuthorize("@security.canDeleteProject(#projectId)")
     public void softDeleteProject(Long projectId) {
-        Project project = getActiveProjectById(projectId);
-        project.setDeletedAt(Instant.now());
+        // Same lock as deployment, dependency refresh and pod cleanup. If any of
+        // them owns it, return HTTP 409 so the user can retry after it finishes.
+        var lock = kubernetesDeploymentService.acquireLock(projectId);
+        try {
+            // Start the transaction inside the lock so commit finishes before release.
+            transactionTemplate.executeWithoutResult(status -> {
+                if (!securityExpressions.canDeleteProject(projectId)) {
+                    throw new AccessDeniedException("Project delete permission required");
+                }
+                Project project = getActiveProjectById(projectId);
+                project.setDeletedAt(Instant.now());
+                // Flush first to catch database errors before invalidating the route.
+                // Redis is independent of the DB transaction. If commit fails after
+                // removal, the still-active project can be deployed again.
+                projectRepository.flush();
+                kubernetesDeploymentService.renewLock(lock);
+                // Block new preview requests immediately. The reaper removes the pod later.
+                previewLifecycleService.removeRoute(projectId);
+            });
+        } finally {
+            kubernetesDeploymentService.releaseLock(lock);
+        }
     }
 
     // @PreAuthorize already checks membership and permissions. Recheck deletedAt

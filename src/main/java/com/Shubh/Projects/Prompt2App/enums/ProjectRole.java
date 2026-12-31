@@ -25,10 +25,8 @@ import static com.Shubh.Projects.Prompt2App.enums.ProjectPermission.*;
 @Getter
 public enum ProjectRole {
 
-    // Editors can modify project content. DELETE is currently included
-    // for simplicity but may be restricted to OWNER as the permission
-    // model evolves.
-    EDITOR(VIEW, EDIT, DELETE, VIEW_MEMBERS),
+    // Editors can modify project content. Only owners can delete the project.
+    EDITOR(VIEW, EDIT, VIEW_MEMBERS),
 
     // Read-only access.
     VIEWER(VIEW, VIEW_MEMBERS),

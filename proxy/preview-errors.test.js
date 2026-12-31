@@ -4,21 +4,23 @@ const { once } = require('node:events');
 const { test } = require('node:test');
 const { runInNewContext } = require('node:vm');
 const { gzipSync } = require('node:zlib');
-const { createPreviewServer } = require('./index');
-const { createPreviewErrorScript, ERROR_REPORTER_PATH } = require('./preview-errors');
+const { createPreviewServer, renewPreviewActivity } = require('./index');
+const { createPreviewErrorScript, ERROR_REPORTER_PATH, ACTIVITY_PATH } = require('./preview-errors');
 
 function browserContext(parentOrigin) {
     const listeners = new Map();
     const messages = [];
+    const activity = [];
     const window = {
         parent: { postMessage: (message, origin) => messages.push({ message, origin }) },
         location: { ancestorOrigins: [parentOrigin] },
         addEventListener: (name, callback) => listeners.set(name, callback)
     };
     runInNewContext(createPreviewErrorScript(['http://localhost:5173', 'http://localhost:5174']), {
-        window, document: { referrer: parentOrigin }, Error, URL
+        window, document: { referrer: parentOrigin, visibilityState: 'visible' }, Error, URL,
+        fetch: (path) => { activity.push(path); return Promise.resolve(); }
     });
-    return { listeners, messages };
+    return { listeners, messages, activity };
 }
 
 test('reports runtime exceptions and unhandled promise rejections to the editor', () => {
@@ -41,8 +43,54 @@ test('reports runtime exceptions and unhandled promise rejections to the editor'
 
 test('does not install error reporting for an unlisted parent origin', () => {
     const { listeners, messages } = browserContext('https://other.example');
-    assert.equal(listeners.size, 0);
+    assert.equal(listeners.has('error'), false);
+    assert.equal(listeners.has('unhandledrejection'), false);
     assert.equal(messages.length, 0);
+});
+
+test('activity is reported when opening a preview but not from synthetic events', () => {
+    const { listeners, activity } = browserContext('http://localhost:5173');
+    assert.deepEqual(activity, [ACTIVITY_PATH]);
+    listeners.get('pointerdown')({ isTrusted: false });
+    assert.equal(activity.length, 1);
+});
+
+test('all preview activity renewals read the same shared timeout', async () => {
+    const keys = [];
+    const redis = { eval: async (script, count, ...args) => {
+        assert.equal(count, 2);
+        assert.match(script, /GETEX/);
+        assert.doesNotMatch(script, /redis\.call\('SET'/);
+        keys.push(args);
+        return args[0] === 'route:project-3.localhost' ? 1 : 0;
+    } };
+    assert.equal(await renewPreviewActivity(redis, 'project-3.localhost'), true);
+    assert.equal(await renewPreviewActivity(redis, 'project-4.localhost'), false);
+    assert.deepEqual(keys, [
+        ['route:project-3.localhost', 'preview:inactivity-timeout-seconds'],
+        ['route:project-4.localhost', 'preview:inactivity-timeout-seconds'],
+    ]);
+});
+
+test('activity endpoint refreshes only the requested existing preview', async t => {
+    const renewed = [];
+    const server = createPreviewServer(async () => { throw new Error('Unexpected upstream request'); }, undefined, async host => {
+        renewed.push(host);
+        return host === 'project-3.localhost';
+    });
+    const port = await listen(server, t);
+    const renew = hostname => new Promise((resolve, reject) => {
+        const request = http.request({ hostname: '127.0.0.1', port, path: ACTIVITY_PATH,
+            method: 'POST', headers: { Host: `${hostname}:8090` } }, response => {
+            response.resume();
+            response.on('end', () => resolve(response.statusCode));
+        });
+        request.on('error', reject);
+        request.end();
+    });
+    assert.equal(await renew('project-3.localhost'), 204);
+    assert.equal(await renew('project-4.localhost'), 404);
+    assert.deepEqual(renewed, ['project-3.localhost', 'project-4.localhost']);
 });
 
 async function listen(server, context) {

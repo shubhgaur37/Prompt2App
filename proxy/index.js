@@ -1,7 +1,8 @@
 const http = require('http');
 const httpProxy = require('http-proxy');
 const Redis = require('ioredis');
-const { ERROR_REPORTER_PATH, createPreviewErrorScript, isPreviewDocumentRequest, forwardPreviewDocument } = require('./preview-errors');
+const debugActivity = require('node:util').debuglog('preview-activity');
+const { ERROR_REPORTER_PATH, ACTIVITY_PATH, createPreviewErrorScript, isPreviewDocumentRequest, forwardPreviewDocument } = require('./preview-errors');
 
 // Defaults for the local editor. Production can supply its HTTPS origin through this environment variable.
 const allowedParentOrigins = (process.env.PREVIEW_EDITOR_ORIGINS || 'http://localhost:5173,http://localhost:5174')
@@ -19,12 +20,25 @@ async function getTarget(redis, hostname) {
     return null;
 }
 
+async function renewPreviewActivity(redis, hostname) {
+    // Read the shared timeout and renew only this existing route atomically.
+    // Once the route expires, activity cannot recreate it.
+    const renewed = Boolean(await redis.eval(`
+        local timeout = tonumber(redis.call('GET', KEYS[2]) or '900')
+        if not redis.call('GETEX', KEYS[1], 'EX', timeout) then return 0 end
+        return 1
+    `, 2, `route:${hostname}`, 'preview:inactivity-timeout-seconds'));
+    if (renewed) debugActivity('Preview expiry renewed | host=%s', hostname);
+    else debugActivity('Preview activity ignored | host=%s route expired or missing', hostname);
+    return renewed;
+}
+
 // Ensure target has the correct format.
 const getTargetUrl = (ip) => {
     return ip.includes(':') ? `http://${ip}` : `http://${ip}:5173`;
 };
 
-function createPreviewServer(resolveTarget, editorOrigins = allowedParentOrigins) {
+function createPreviewServer(resolveTarget, editorOrigins = allowedParentOrigins, renewActivity = async () => false) {
     const proxy = httpProxy.createProxyServer({
         ws: true,
         xfwd: true,
@@ -43,6 +57,16 @@ function createPreviewServer(resolveTarget, editorOrigins = allowedParentOrigins
     const server = http.createServer(async (req, res) => {
         const rawHost = req.headers.host || ''; // e.g. project-3.localhost:8090
         const hostname = rawHost.split(':')[0];
+
+        if (req.url.split('?')[0] === ACTIVITY_PATH && req.method === 'POST') {
+            try {
+                res.writeHead(await renewActivity(hostname) ? 204 : 404, { 'Cache-Control': 'no-store' });
+            } catch (error) {
+                console.error('Preview activity renewal failed:', error.message);
+                res.writeHead(503);
+            }
+            return res.end();
+        }
 
         const targetIp = await resolveTarget(hostname);
 
@@ -124,8 +148,9 @@ if (require.main === module) {
         console.log('✅ Connected to Redis successfully');
     });
 
-    createPreviewServer(hostname => getTarget(redis, hostname))
+    createPreviewServer(hostname => getTarget(redis, hostname), allowedParentOrigins,
+        hostname => renewPreviewActivity(redis, hostname))
         .listen(80, () => console.log('🚀 Wildcard Proxy Active on Port 80'));
 }
 
-module.exports = { createPreviewServer };
+module.exports = { createPreviewServer, renewPreviewActivity };

@@ -2,10 +2,25 @@ const { Transform, pipeline } = require('node:stream');
 const { createGunzip, createInflate, createBrotliDecompress } = require('node:zlib');
 
 const ERROR_REPORTER_PATH = '/__prompt2app/preview-errors.js';
+const ACTIVITY_PATH = '/__prompt2app/activity';
 const MAX_HTML_BYTES = 2 * 1024 * 1024;
 
 // This function executes in the browser inside the generated application's iframe.
 function installPreviewErrorReporter(allowedParentOrigins) {
+    // Only real interaction or opening the preview refreshes its inactivity timeout.
+    // A timer or an HMR WebSocket would keep an abandoned tab alive indefinitely.
+    let lastActivity = -Infinity;
+    function reportActivity(event) {
+        if (event && !event.isTrusted) return;
+        if (document.visibilityState === 'hidden' || Date.now() - lastActivity < 1000) return;
+        lastActivity = Date.now();
+        fetch('/__prompt2app/activity', { method: 'POST', credentials: 'omit', keepalive: true }).catch(() => {});
+    }
+    reportActivity();
+    window.addEventListener('pointerdown', reportActivity, true);
+    window.addEventListener('keydown', reportActivity, true);
+    window.addEventListener('focus', reportActivity);
+
     if (window.parent === window) return;
 
     // The iframe and editor have different origins. Only send diagnostics to a known editor.
@@ -140,4 +155,4 @@ function forwardPreviewDocument(proxyResponse, response) {
     });
 }
 
-module.exports = { ERROR_REPORTER_PATH, createPreviewErrorScript, isPreviewDocumentRequest, forwardPreviewDocument };
+module.exports = { ERROR_REPORTER_PATH, ACTIVITY_PATH, createPreviewErrorScript, isPreviewDocumentRequest, forwardPreviewDocument };

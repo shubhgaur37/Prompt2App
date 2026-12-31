@@ -1,7 +1,10 @@
 package com.Shubh.Projects.Prompt2App.service.impl;
 
+import com.Shubh.Projects.Prompt2App.config.RedisConfig;
 import com.Shubh.Projects.Prompt2App.errors.DeploymentCommandException;
+import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.security.SecurityExpressions;
+import com.Shubh.Projects.Prompt2App.service.PreviewLifecycleService;
 import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.PodBuilder;
 import io.fabric8.kubernetes.api.model.PodList;
@@ -9,6 +12,10 @@ import io.fabric8.kubernetes.api.model.PodListBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.*;
+import io.micrometer.core.instrument.observation.DefaultMeterObservationHandler;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import io.micrometer.observation.ObservationRegistry;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.security.access.AccessDeniedException;
@@ -29,19 +36,43 @@ import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 class KubernetesDeploymentServiceTest {
+    private static final String NAMESPACE = "preview-test-namespace";
     private static final String ROUTE_KEY = "route:project-3.localhost";
     private static final String MANIFEST_HASH = "new-hash  /app/package.json";
     private final KubernetesClient kubernetesClient = mock(KubernetesClient.class, RETURNS_DEEP_STUBS);
     private final StringRedisTemplate stringRedisTemplate = mock(StringRedisTemplate.class, RETURNS_DEEP_STUBS);
     private final SecurityExpressions securityExpressions = mock(SecurityExpressions.class);
+    private final AuthUtil authUtil = mock(AuthUtil.class);
+    private final ObservationRegistry observationRegistry = ObservationRegistry.create();
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     private final KubernetesDeploymentService kubernetesDeploymentService =
-            new KubernetesDeploymentService(kubernetesClient, stringRedisTemplate, securityExpressions, "localhost");
+            new KubernetesDeploymentService(kubernetesClient, stringRedisTemplate, securityExpressions,
+                    new PreviewLifecycleService(stringRedisTemplate, "localhost", new RedisConfig(900)), authUtil,
+                    observationRegistry, NAMESPACE);
+
+    @BeforeEach
+    void authenticate() {
+        observationRegistry.observationConfig().observationHandler(new DefaultMeterObservationHandler(meterRegistry));
+        when(authUtil.getCurrentUserId()).thenReturn(7L);
+        when(securityExpressions.canEditProject(3L, 7L)).thenReturn(true);
+    }
 
     @Test
     void rejectsGenerationDeploymentWithoutProjectEditPermission() {
         when(securityExpressions.canEditProject(3L, 7L)).thenReturn(false);
         assertThrows(AccessDeniedException.class, () -> kubernetesDeploymentService.deployForGeneration(3L, 7L));
         verifyNoInteractions(kubernetesClient, stringRedisTemplate);
+    }
+
+    @Test
+    void rejectsDeploymentIfProjectWasDeletedBeforeLockWasAcquired() {
+        when(securityExpressions.canEditProject(3L, 7L)).thenReturn(true, false);
+        when(stringRedisTemplate.opsForValue().setIfAbsent(eq("lock:deploy:project:3"), anyString(), any(Duration.class)))
+                .thenReturn(true);
+
+        assertThrows(AccessDeniedException.class, () -> kubernetesDeploymentService.deployForGeneration(3L, 7L));
+        verifyNoInteractions(kubernetesClient);
+        verify(stringRedisTemplate).execute(eq(KubernetesDeploymentService.RELEASE_LOCK), anyList(), anyString());
     }
 
     @Test
@@ -69,7 +100,7 @@ class KubernetesDeploymentServiceTest {
         PodResource claimedResource = mock(PodResource.class);
 
         when(kubernetesClient.pods()).thenReturn(allPods);
-        when(allPods.inNamespace("prompt2app-dev-namespace")).thenReturn(pods);
+        when(allPods.inNamespace(NAMESPACE)).thenReturn(pods);
         when(pods.withLabel("app", "preview")).thenReturn(previews);
         when(previews.withLabel("project-id", "3")).thenReturn(projectPods);
         when(projectPods.withLabel("status", "busy")).thenReturn(busyPods);
@@ -100,11 +131,15 @@ class KubernetesDeploymentServiceTest {
         assertEquals("Build failed in src/App.tsx", failure.getResult().stderr());
         assertEquals(List.of("pnpm", "run", "build"), commands.getLast());
         assertEquals(8, commands.size(), "Vite must not start after a build failure");
-        verify(stringRedisTemplate.opsForValue(), never()).set(eq(ROUTE_KEY), anyString(), anyLong(), any());
+        verify(stringRedisTemplate.opsForValue(), never()).set(eq(ROUTE_KEY), anyString(), any(Duration.class));
         verify(firstClaim).update();
         verify(secondClaim).update();
         verify(claimedResource).delete();
         verify(stringRedisTemplate).execute(eq(KubernetesDeploymentService.RELEASE_LOCK), anyList(), anyString());
+        assertEquals(1L, meterRegistry.get("preview.deployment.stage").tag("stage", "pod allocation").timer().count());
+        assertEquals(1L, meterRegistry.get("preview.deployment.stage").tag("stage", "build")
+                .tag("error", "DeploymentCommandException").timer().count());
+        assertNull(observationRegistry.getCurrentObservation(), "Failed stages must close their observation scope");
     }
 
     @Test
@@ -125,17 +160,22 @@ class KubernetesDeploymentServiceTest {
         assertEquals(3, commands.size(), "only sync and the two hash checks should run");
         assertFalse(commands.stream().anyMatch(command -> command.contains("pnpm")));
         verify(stringRedisTemplate).execute(eq(KubernetesDeploymentService.RELEASE_LOCK), anyList(), anyString());
+        assertNull(meterRegistry.find("preview.deployment.stage").tag("stage", "dependency installation").timer());
     }
 
     @Test
     void usesConfiguredDomainForPreviewUrlAndRedisRoute() {
         var service = new KubernetesDeploymentService(kubernetesClient, stringRedisTemplate, securityExpressions,
-                "preview.example.test");
+                new PreviewLifecycleService(stringRedisTemplate, "preview.example.test", new RedisConfig(900)), authUtil,
+                observationRegistry, NAMESPACE);
         stubCommands(activePreview(), new ArrayList<>(), MANIFEST_HASH, false);
 
         assertEquals("http://project-3.preview.example.test:8090", service.deploy(3L).previewUrl());
         verify(stringRedisTemplate.opsForValue()).set("route:project-3.preview.example.test",
-                "10.244.0.7:5173", 6, java.util.concurrent.TimeUnit.HOURS);
+                "10.244.0.7:5173", Duration.ofMinutes(15));
+        assertEquals(1L, meterRegistry.get("preview.deployment").timer().count());
+        assertEquals(1L, meterRegistry.get("preview.deployment.stage").tag("stage", "preview readiness").timer().count());
+        assertEquals(1L, meterRegistry.get("preview.deployment.stage").tag("stage", "route registration").timer().count());
     }
 
     @Test
@@ -165,7 +205,7 @@ class KubernetesDeploymentServiceTest {
         FilterWatchListDeletable<Pod, PodList, PodResource> busyPods = mock(FilterWatchListDeletable.class);
         PodResource claimedResource = mock(PodResource.class);
         when(kubernetesClient.pods()).thenReturn(allPods);
-        when(allPods.inNamespace("prompt2app-dev-namespace")).thenReturn(pods);
+        when(allPods.inNamespace(NAMESPACE)).thenReturn(pods);
         when(pods.withLabel("app", "preview")).thenReturn(previews);
         when(previews.withLabel("project-id", "3")).thenReturn(projectPods);
         when(projectPods.withLabel("status", "busy")).thenReturn(busyPods);

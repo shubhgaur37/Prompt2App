@@ -3,19 +3,24 @@ package com.Shubh.Projects.Prompt2App.service.impl;
 import com.Shubh.Projects.Prompt2App.dto.deploy.CommandResult;
 import com.Shubh.Projects.Prompt2App.dto.deploy.DeployResponse;
 import com.Shubh.Projects.Prompt2App.errors.DeploymentCommandException;
+import com.Shubh.Projects.Prompt2App.errors.ProjectBusyException;
+import com.Shubh.Projects.Prompt2App.security.AuthUtil;
 import com.Shubh.Projects.Prompt2App.security.SecurityExpressions;
 import com.Shubh.Projects.Prompt2App.service.DeploymentService;
+import com.Shubh.Projects.Prompt2App.service.PreviewLifecycleService;
 import io.fabric8.kubernetes.api.model.Pod;
 import io.fabric8.kubernetes.api.model.PodBuilder;
 import io.fabric8.kubernetes.client.KubernetesClient;
 import io.fabric8.kubernetes.client.KubernetesClientException;
 import io.fabric8.kubernetes.client.dsl.ExecWatch;
 import io.fabric8.kubernetes.client.readiness.Readiness;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import lombok.AccessLevel;
 import lombok.experimental.FieldDefaults;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -40,25 +45,30 @@ public class KubernetesDeploymentService implements DeploymentService {
     KubernetesClient kubernetesClient;
     StringRedisTemplate stringRedisTemplate;
     SecurityExpressions securityExpressions;
-    String previewDomain;
+    PreviewLifecycleService previewLifecycleService;
+    AuthUtil authUtil;
+    ObservationRegistry observationRegistry;
+    String namespace;
 
-    // Constructor injection keeps previewDomain final and lets unit tests supply it without Spring.
     public KubernetesDeploymentService(KubernetesClient kubernetesClient, StringRedisTemplate stringRedisTemplate,
-                                      SecurityExpressions securityExpressions, @Value("${preview.domain}") String previewDomain) {
+                                      SecurityExpressions securityExpressions, PreviewLifecycleService previewLifecycleService,
+                                      AuthUtil authUtil, ObservationRegistry observationRegistry,
+                                      @Value("${preview.namespace}") String namespace) {
         this.kubernetesClient = kubernetesClient;
         this.stringRedisTemplate = stringRedisTemplate;
         this.securityExpressions = securityExpressions;
-        this.previewDomain = previewDomain;
+        this.previewLifecycleService = previewLifecycleService;
+        this.authUtil = authUtil;
+        this.observationRegistry = observationRegistry;
+        this.namespace = namespace;
     }
 
-    static final String NAMESPACE = "prompt2app-dev-namespace";
     static final String POOL_LABEL = "status";
     static final String PROJECT_LABEL = "project-id";
     static final String IDLE = "idle";
     static final String BUSY = "busy";
     static final String SYNCER_CONTAINER = "syncer";
     static final String RUNNER_CONTAINER = "preview";
-    static final String REVERSE_PROXY_PORT = "8090";
     // This marker belongs to the runner container, outside the generated /app source tree.
     static final String INSTALLED_PACKAGE_HASH = "/tmp/prompt2app-package.sha256";
 
@@ -85,12 +95,12 @@ public class KubernetesDeploymentService implements DeploymentService {
             return 0
             """, Long.class);
 
-    private record DeploymentLock(String key, String owner) {}
+    record DeploymentLock(String key, String owner) {}
 
     @Override
     @PreAuthorize("@security.canEditProject(#projectId)")
     public DeployResponse deploy(Long projectId) {
-        return deployWithLock(projectId);
+        return deployWithLock(projectId, authUtil.getCurrentUserId());
     }
 
     @Override
@@ -100,62 +110,85 @@ public class KubernetesDeploymentService implements DeploymentService {
         if (!securityExpressions.canEditProject(projectId, userId)) {
             throw new AccessDeniedException("Project edit permission required");
         }
-        return deployWithLock(projectId);
+        return deployWithLock(projectId, userId);
     }
 
-    private DeployResponse deployWithLock(Long projectId) {
-        // Prevent concurrent deployments of the same project, even across service instances.
-        DeploymentLock redisLock = acquireLock(projectId);
-        try {
-            return deployProject(projectId, redisLock);
-        } finally {
-            releaseLock(projectId, redisLock);
+    private DeployResponse deployWithLock(Long projectId, Long userId) {
+        // Spring Boot configures the registry with Micrometer's tracing and metrics handlers.
+        // observe() runs the code synchronously. With an active trace it keeps the trace ID
+        // and creates a new span ID. It makes the span current and records errors and duration.
+        // Nested observations and Redis calls then become its child spans. OpenTelemetry exports
+        // the finished spans to Alloy, which forwards them to Tempo.
+        return Observation.createNotStarted("preview.deployment", observationRegistry)
+                .contextualName("preview deployment")
+                .observe(() -> {
+                    // Coordinate deployment with project deletion and pod cleanup across service instances.
+                    DeploymentLock redisLock = acquireLock(projectId);
+                    try {
+                        // Authorization may have passed before a deletion acquired the lock.
+                        // Recheck after locking so a deleted project cannot register a new preview route.
+                        if (!securityExpressions.canEditProject(projectId, userId)) {
+                            throw new AccessDeniedException("Project edit permission required");
+                        }
+                        return deployProject(projectId, redisLock);
+                    } finally {
+                        releaseLock(redisLock);
+                    }
+                });
+    }
+
+    DeploymentLock acquireLock(Long projectId) {
+        DeploymentLock lock = tryAcquireProjectLock(projectId);
+        if (lock == null) {
+            throw new ProjectBusyException();
         }
+        return lock;
     }
 
-    private DeploymentLock acquireLock(Long projectId) {
+    DeploymentLock tryAcquireProjectLock(Long projectId) {
+        return tryAcquireLock("lock:deploy:project:" + projectId);
+    }
+
+    DeploymentLock tryAcquireLock(String key) {
         // One deployment per project, even when several Spring Boot instances share Redis.
         // SET NX + expiry is atomic, unlike checking whether a key exists and then setting it.
-        DeploymentLock lock = new DeploymentLock("lock:deploy:project:" + projectId, UUID.randomUUID().toString());
+        DeploymentLock lock = new DeploymentLock(key, UUID.randomUUID().toString());
         if (!Boolean.TRUE.equals(stringRedisTemplate.opsForValue().setIfAbsent(lock.key(), lock.owner(), LOCK_TTL))) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Project deployment already in progress");
+            return null;
         }
 
         return lock;
     }
 
-    private void releaseLock(Long projectId, DeploymentLock lock) {
+    void releaseLock(DeploymentLock lock) {
         try {
             // Called from finally on both success and failure. KEYS[1] is the lock
             // key and ARGV[1] is this request's ownership token.
             stringRedisTemplate.execute(RELEASE_LOCK, List.of(lock.key()), lock.owner());
         } catch (Exception e) {
             // A Redis outage must not hide the original deployment result. The lease expires.
-            log.error("Failed to release deployment lock for project {}", projectId, e);
+            log.error("Failed to release lock {}", lock.key(), e);
         }
     }
 
     private DeployResponse deployProject(Long projectId, DeploymentLock redisLock) {
-        String domain = projectDomain(projectId);
         long startNanos = System.nanoTime();
-        Pod pod = findActivePod(projectId);
+        Pod existingPod = deploymentStage("pod lookup").observe(() -> findActivePod(projectId));
+        boolean newPod = existingPod == null;
 
         // A pod may still be Running even if Vite has stopped. Remove the stale pod
         // and route so a new preview can be deployed.
-        if (pod != null && !isViteRunning(pod)) {
+        if (!newPod && !deploymentStage("existing preview check").observe(() -> isViteRunning(existingPod))) {
             renewLock(redisLock);
-            stringRedisTemplate.delete("route:" + domain);
-            kubernetesClient.pods().inNamespace(NAMESPACE).withName(pod.getMetadata().getName()).delete();
-            pod = null;
+            previewLifecycleService.removeRoute(projectId);
+            kubernetesClient.pods().inNamespace(namespace).withName(existingPod.getMetadata().getName()).delete();
+            newPod = true;
         }
 
         // Recheck ownership and reset the expiry after lookup, probing or cleanup,
         // before claiming a new pod or continuing with the existing one.
         renewLock(redisLock);
-        boolean newPod = pod == null;
-        if (newPod) {
-            pod = claimPod(projectId);
-        }
+        Pod pod = newPod ? deploymentStage("pod allocation").observe(() -> claimPod(projectId)) : existingPod;
         String podName = pod.getMetadata().getName();
         String source = "minio/" + PROJECTS + "/" + projectId + "/";
 
@@ -194,21 +227,22 @@ public class KubernetesDeploymentService implements DeploymentService {
 
             // A successful background launch only means the shell accepted the command.
             // Poll Vite from inside the pod before sending the browser to its URL.
-            waitForVite(redisLock, pod);
+            deploymentStage("preview readiness").observe(() -> waitForVite(redisLock, pod));
             renewLock(redisLock);
-            registerRoute(domain, pod);
+            deploymentStage("route registration").observe(() -> registerRoute(projectId, pod));
 
-            log.info("Deployment successful | projectId={} reusedPod={} elapsedMs={} url=http://{}:{}",
+            String previewUrl = previewLifecycleService.previewUrl(projectId);
+            log.info("Deployment successful | projectId={} reusedPod={} elapsedMs={} url={}",
                     projectId, !newPod, Duration.ofNanos(System.nanoTime() - startNanos).toMillis(),
-                    domain, REVERSE_PROXY_PORT);
-            return new DeployResponse("http://" + domain + ":" + REVERSE_PROXY_PORT);
+                    previewUrl);
+            return new DeployResponse(previewUrl);
 
         } catch (RuntimeException e) {
             log.error("Deployment failed for project {} in pod {}", projectId, podName, e);
             // If a command's exit status is unknown, its process might still be running.
             // Discard that workspace before another deployment can install or build in it.
             if (newPod || commandStatusUnknown(e)) {
-                cleanupPreviewPod(redisLock, domain, podName);
+                cleanupPreviewPod(redisLock, projectId, podName);
             }
             // Preserve the command result for the future automatic repair service.
             throw e;
@@ -219,10 +253,9 @@ public class KubernetesDeploymentService implements DeploymentService {
     // source code in the browser, but it cannot install newly declared npm dependencies.
     @Override
     public void refreshDependenciesIfActive(Long projectId) {
-        String domain = projectDomain(projectId);
         // A missing route means Preview hasn't been started (or its route has expired).
         // Automatic refresh must never allocate a new pod or deploy an unopened project.
-        if (stringRedisTemplate.opsForValue().get("route:" + domain) == null) {
+        if (previewLifecycleService.getRoute(projectId) == null) {
             log.debug("Skipping dependency refresh for inactive project {}", projectId);
             return;
         }
@@ -231,7 +264,7 @@ public class KubernetesDeploymentService implements DeploymentService {
         DeploymentLock lock = acquireLock(projectId);
         try {
             Pod pod = findActivePod(projectId);
-            String target = stringRedisTemplate.opsForValue().get("route:" + domain);
+            String target = previewLifecycleService.getRoute(projectId);
             // Recheck after acquiring the lock: the previous deployment may have replaced
             // the pod or removed its route. Vite may have an error while dependencies are missing.
             if (pod == null || pod.getStatus() == null || pod.getStatus().getPodIP() == null
@@ -250,22 +283,18 @@ public class KubernetesDeploymentService implements DeploymentService {
                 if (installDependenciesIfChanged(lock, podName)) {
                     verifyBuild(lock, podName);
                     reloadPreview(lock, podName);
-                    waitForVite(lock, pod);
+                    deploymentStage("preview readiness").observe(() -> waitForVite(lock, pod));
                     log.info("Preview dependencies refreshed | projectId={} pod={}", projectId, podName);
                 }
             } catch (RuntimeException e) {
                 if (commandStatusUnknown(e)) {
-                    cleanupPreviewPod(lock, domain, podName);
+                    cleanupPreviewPod(lock, projectId, podName);
                 }
                 throw e;
             }
         } finally {
-            releaseLock(projectId, lock);
+            releaseLock(lock);
         }
-    }
-
-    private String projectDomain(Long projectId) {
-        return "project-" + projectId + "." + previewDomain;
     }
 
     // Compare the current manifest with the manifest used by the last successful install.
@@ -330,19 +359,19 @@ public class KubernetesDeploymentService implements DeploymentService {
                 || commandFailure.getResult().exitCode() < 0;
     }
 
-    private void cleanupPreviewPod(DeploymentLock lock, String domain, String podName) {
+    private void cleanupPreviewPod(DeploymentLock lock, Long projectId, String podName) {
         try {
             // Only the current lock owner can clean up this assigned pod.
             renewLock(lock);
-            stringRedisTemplate.delete("route:" + domain);
-            kubernetesClient.pods().inNamespace(NAMESPACE).withName(podName).delete();
+            previewLifecycleService.removeRoute(projectId);
+            kubernetesClient.pods().inNamespace(namespace).withName(podName).delete();
         } catch (Exception cleanupError) {
             log.error("Failed to clean up preview pod {}", podName, cleanupError);
         }
     }
 
     private Pod claimPod(Long projectId) {
-        var idlePods = kubernetesClient.pods().inNamespace(NAMESPACE)
+        var idlePods = kubernetesClient.pods().inNamespace(namespace)
                 .withLabel("app", "preview").withLabel(POOL_LABEL, IDLE)
                 .list().getItems();
 
@@ -368,7 +397,7 @@ public class KubernetesDeploymentService implements DeploymentService {
             try {
                 // resourceVersion works like optimistic locking in JPA. If another request
                 // claimed this pod after our list call, Kubernetes rejects the stale update with 409.
-                Pod assigned = kubernetesClient.pods().inNamespace(NAMESPACE).resource(claimed)
+                Pod assigned = kubernetesClient.pods().inNamespace(namespace).resource(claimed)
                         .lockResourceVersion(candidate.getMetadata().getResourceVersion()).update();
                 log.info("Claimed pod {} for project {}", assigned.getMetadata().getName(), projectId);
                 return assigned;
@@ -382,23 +411,24 @@ public class KubernetesDeploymentService implements DeploymentService {
         throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "No ready idle preview runners available");
     }
 
-    private void renewLock(DeploymentLock lock) {
+    void renewLock(DeploymentLock lock) {
         // Reset expiry to 10 minutes from now and confirm ownership before the next stage.
         // If the key has expired or another request owns it, Lua returns 0 and deployment stops.
         // Renewal is stage-based; future long-running AI repairs must also respect the lease.
         Long renewed = stringRedisTemplate.execute(RENEW_LOCK, List.of(lock.key()), lock.owner(),
                 String.valueOf(LOCK_TTL.toMillis()));
         if (!Long.valueOf(1L).equals(renewed)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Deployment lock expired");
+            log.warn("Lock ownership lost | key={}", lock.key());
+            throw new ProjectBusyException();
         }
     }
 
-    private void registerRoute(String domain, Pod pod) {
+    private void registerRoute(Long projectId, Pod pod) {
         String podIp = pod.getStatus().getPodIP();
         if (podIp == null) throw new RuntimeException("Pod is running but has no IP!");
 
         // This routing entry lives independently of the deployment lock released in finally.
-        stringRedisTemplate.opsForValue().set("route:" + domain, podIp + ":5173", 6, TimeUnit.HOURS);
+        previewLifecycleService.registerRoute(projectId, podIp + ":5173");
     }
 
 
@@ -433,6 +463,33 @@ public class KubernetesDeploymentService implements DeploymentService {
         }
     }
 
+    // Reaper liveness check: a build error can return HTTP 500 while Vite is still running.
+    // Check whether its port accepts connections instead of requiring a successful HTTP response.
+    boolean isViteUnreachable(Pod pod) {
+        CommandResult result = execCommand(pod.getMetadata().getName(), RUNNER_CONTAINER, Duration.ofSeconds(6),
+                "node", "-e", """
+                        const net = require('node:net');
+                        function connectionRefused() {
+                            return new Promise(resolve => {
+                                const socket = net.createConnection({host: process.argv[1], port: 5173});
+                                const finish = refused => { socket.destroy(); resolve(refused); };
+                                socket.once('connect', () => finish(false));
+                                socket.once('error', error => finish(error.code === 'ECONNREFUSED'));
+                                socket.setTimeout(2000, () => finish(false));
+                            });
+                        }
+                        (async () => {
+                            if (!await connectionRefused()) return;
+                            await new Promise(resolve => setTimeout(resolve, 1000));
+                            if (await connectionRefused()) process.exitCode = 42;
+                        })();
+                        """, pod.getStatus().getPodIP());
+
+        // Exit code 42 means both connection attempts were refused, one second apart.
+        // Timeouts, other network errors and unknown exec exit codes are inconclusive.
+        return result.exitCode() == 42;
+    }
+
     private void waitForVite(DeploymentLock lock, Pod pod) {
         long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
         while (System.nanoTime() < deadline) {
@@ -458,17 +515,29 @@ public class KubernetesDeploymentService implements DeploymentService {
 
     private CommandResult runChecked(DeploymentLock lock, String podName, String container, String stage,
                             Duration timeout, String... command) {
-        // Renew the current lease before each command and stop if ownership was lost.
-        renewLock(lock);
-        long start = System.nanoTime();
-        CommandResult result = execCommand(podName, container, timeout, command);
-        log.info("Deployment command | pod={} stage={} exitCode={} elapsedMs={}",
-                podName, stage, result.exitCode(), Duration.ofNanos(System.nanoTime() - start).toMillis());
-        if (!result.successful()) {
-            log.error("Deployment command failed | stage={} stdout={} stderr={}", stage, result.stdout(), result.stderr());
-            throw new DeploymentCommandException(stage, result);
-        }
-        return result;
+        // Every checked command gets its own span, including sync, pnpm install, tsc and build.
+        // Throwing inside observe() marks that span as failed and still propagates the exception.
+        return deploymentStage(stage).observe(() -> {
+            // Renew the current lease before each command and stop if ownership was lost.
+            renewLock(lock);
+            long start = System.nanoTime();
+            CommandResult result = execCommand(podName, container, timeout, command);
+            log.info("Deployment command | pod={} stage={} exitCode={} elapsedMs={}",
+                    podName, stage, result.exitCode(), Duration.ofNanos(System.nanoTime() - start).toMillis());
+            if (!result.successful()) {
+                log.error("Deployment command failed | stage={} stdout={} stderr={}", stage, result.stdout(), result.stderr());
+                throw new DeploymentCommandException(stage, result);
+            }
+            return result;
+        });
+    }
+
+    private Observation deploymentStage(String stage) {
+        // The contextual name appears in Tempo. The shared observation name and bounded stage
+        // tag also produce Prometheus timings. Project IDs, pod names and commands stay out of metric labels.
+        return Observation.createNotStarted("preview.deployment.stage", observationRegistry)
+                .contextualName("deployment " + stage)
+                .lowCardinalityKeyValue("stage", stage);
     }
 
     // Similar to kubectl exec: run a command inside an existing container through the Kubernetes API.
@@ -482,7 +551,7 @@ public class KubernetesDeploymentService implements DeploymentService {
 
         // Try-with-resources automatically closes the ExecWatch connection on success or failure.
         // get(...) blocks until the process exit code arrives or the command timeout is reached.
-        try (ExecWatch execWatch = kubernetesClient.pods().inNamespace(NAMESPACE).withName(podName)
+        try (ExecWatch execWatch = kubernetesClient.pods().inNamespace(namespace).withName(podName)
                 .inContainer(container).writingOutput(stdout).writingError(stderr).exec(command)) {
             // onClose reports a WebSocket status, while exitCode() returns the Linux process exit code.
             // 0 means success, non-zero means failure, and -1 means the exit code was unavailable.
@@ -504,7 +573,7 @@ public class KubernetesDeploymentService implements DeploymentService {
         log.info("Kubernetes API server: {}", kubernetesClient.getMasterUrl());
         // All three labels are matched by the Kubernetes API within the namespace.
         // Busy means assigned to a project; isViteRunning() checks whether it is actually serving.
-        return kubernetesClient.pods().inNamespace(NAMESPACE)
+        return kubernetesClient.pods().inNamespace(namespace)
                 .withLabel("app", "preview")
                 .withLabel(PROJECT_LABEL, projectId.toString())
                 .withLabel(POOL_LABEL, BUSY)

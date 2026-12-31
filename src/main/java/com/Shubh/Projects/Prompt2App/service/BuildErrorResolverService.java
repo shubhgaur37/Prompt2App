@@ -1,6 +1,7 @@
 package com.Shubh.Projects.Prompt2App.service;
 
 import com.Shubh.Projects.Prompt2App.errors.DeploymentCommandException;
+import com.Shubh.Projects.Prompt2App.errors.ProjectBusyException;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -28,6 +29,10 @@ public class BuildErrorResolverService {
                 return new BuildResult(deploymentService.deployForGeneration(projectId, userId).previewUrl(), null, false);
             } catch (DeploymentCommandException error) {
                 return new BuildResult(null, diagnostics(error), isRepairable(error));
+            } catch (ProjectBusyException error) {
+                // A lock conflict needs a later deployment retry.
+                log.debug("Preview deployment deferred | projectId={} project lock is held or expired", projectId);
+                return new BuildResult(null, error.getReason(), false);
             } catch (RuntimeException error) {
                 log.error("Preview deployment failed for project {}", projectId, error);
                 return new BuildResult(null, "Preview deployment failed. Please retry deployment.", false);
