@@ -23,7 +23,7 @@ Watch the editor stream file changes, then try the buttons in the preview. Ask f
 
 **Start the stack**
 
-- Start Docker Desktop. Place the editor checkout at `../Prompt2AppFrontend` relative to this repository, or set `PROMPT2APP_FRONTEND_DIR` to its absolute path.
+- Start Docker Desktop. The React editor is a separate repository. Obtain the editor source and place the checkout at `../Prompt2AppFrontend` relative to this repository, or set `PROMPT2APP_FRONTEND_DIR` to its absolute path. The editor source must be published separately for a public source-based setup.
 - From the backend directory, run the startup script.
 
   ```bash
@@ -33,6 +33,32 @@ Watch the editor stream file changes, then try the buttons in the preview. Ask f
 - OpenAI Responses is the default. The first run creates Git-ignored settings under `compose/`. If the script exits at the key check, fill in `OPENAI_API_KEY` in `compose/backend.env` and run it again.
 - Keep the terminal open for the port-forwards. Once [backend health](http://localhost:8081/actuator/health) reports `UP`, open the [editor](http://localhost:5173), sign up and create a project.
 - Send the [demo prompt](#demo). A successful build opens the preview. **Run Preview** reopens an expired preview from saved files.
+
+### Run the backend from IntelliJ
+
+Use this mode when developing Spring Boot locally.
+
+```bash
+./scripts/start-local.sh --local-backend
+# With the optional monitoring stack:
+./scripts/start-local.sh --local-backend --observability
+```
+
+1. Close the previous startup script with **Ctrl+C** and stop any running IDE backend before switching modes.
+2. Run one of the commands above. It starts Docker Compose and Kind with Redis, the preview pool and reverse proxy. An existing Kubernetes backend is scaled to zero to avoid two instances sharing the same development environment.
+3. Run the Spring Boot main class from IntelliJ using Java 21 and the repository root as the working directory. Spring reads credentials from the ignored Compose files and Fabric8 uses the selected Kind kubeconfig context.
+4. Set `PROMPT2APP_NAMESPACE` to the namespace printed by the startup script if you use a custom namespace. Set `OTLP_TRACING_ENABLED=false` when monitoring is disabled. With monitoring enabled, set `OTLP_TRACING_ENABLED=true` and `MANAGEMENT_ADDRESS=0.0.0.0` in the IDE environment for Docker-based Prometheus to reach Actuator.
+5. When the backend is healthy, open the editor at [localhost:5173](http://localhost:5173). Keep the startup script running for the Redis and reverse proxy port-forwards. Grafana is provisioned after Spring Boot creates its database tables.
+
+You can reuse the frontend and proxy images with `--local-backend --skip-build`. To return to the fully containerized setup, stop the IDE backend, close the startup script and run `./scripts/start-local.sh` again.
+
+| Component | Full stack | Local backend |
+| --- | --- | --- |
+| Spring Boot | Kind | IntelliJ or Maven on host |
+| Redis | Kind | Kind via localhost:6379 |
+| Preview pool and reverse proxy | Kind | Kind |
+| Frontend, PostgreSQL, MinIO | Docker Compose | Docker Compose |
+| Optional observability | Docker Compose | Docker Compose |
 
 <details>
 <summary><strong>Startup order, settings and ports</strong></summary>
@@ -68,7 +94,7 @@ Set `PROMPT2APP_NAMESPACE` in the shell to override the namespace for a run. The
 <details>
 <summary><strong>Restart or stop the local stack</strong></summary>
 
-Use `./scripts/start-local.sh --skip-build` to reuse existing images. Omit the flag after changing application code. Both modes accept `--observability`.
+Use `./scripts/start-local.sh --skip-build` to reuse existing images. Omit the flag after changing application code. Both backend modes accept `--observability` and `--skip-build` (when their required images already exist).
 
 Press **Ctrl+C** to close the port-forwards and optional log follower. The containers keep running. To stop the default local stack while retaining its volumes, run the following commands.
 

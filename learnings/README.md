@@ -3658,6 +3658,33 @@ flowchart TD
 
 The startup stages before the final background processes execute in sequence. A health or rollout check must succeed before the dependent stage starts.
 
+#### Running Spring Boot from IntelliJ instead of Kind
+
+On the development branch, `./scripts/start-local.sh --local-backend` follows the same infrastructure startup order. It skips building and loading the backend image, scales an existing backend Deployment to zero, and waits for its pods to terminate. This prevents two backend instances from running scheduled reaper jobs against the same development environment.
+
+```mermaid
+flowchart TD
+    A[Start Compose and Kind] --> B[Scale Kind backend to zero and wait]
+    B --> C[Prepare MinIO, Redis, network policies and warm pool]
+    C --> D[Start optional monitoring collectors]
+    D --> E[Start reverse proxy and forward ports 6379 and 8090]
+    E --> F[Start Spring Boot from IntelliJ]
+    F --> G{Backend healthy?}
+    G -->|Yes, monitoring enabled| H[Provision Grafana]
+```
+
+The local JVM reads the ignored credentials files in `compose/` and uses the current Kind kubeconfig context for Kubernetes API calls. Redis listens inside Kind, so its Service is forwarded to localhost:6379. PostgreSQL and MinIO already expose their local Compose ports. Preview traffic continues to use the proxy at port 8090.
+
+With `--observability`, the startup script starts the collectors first and waits in the background for the local Actuator health endpoint before provisioning Grafana. The IDE sets `MANAGEMENT_ADDRESS=0.0.0.0` to permit Prometheus in Docker to scrape the host, and uses the default localhost OTLP endpoint. Alloy reads the local Logback file directly.
+
+Stop the IDE backend and close the script before returning to the full-stack command, which restores one backend replica and forwards ports 8080 and 8081 instead of Redis. Use `--skip-build` only when the required images already exist.
+
+The frontend is a separate checkout. Both startup modes build it from `../Prompt2AppFrontend` by default, or the directory specified with `PROMPT2APP_FRONTEND_DIR`. For production, publishing frontend and backend images (or deploying the frontend independently) will let users run the application without local source builds.
+
+**Startup verification (31 December 2026).** The local-backend mode reused existing images and started a Java 21 backend on the host. Actuator returned `UP`, the reaper reached the Kubernetes API, and the Kind backend had zero replicas. Switching to the full-stack mode rebuilt the images and restored one ready backend replica. In both modes, the warm pool had two ready pods, the frontend returned HTTP 200, the proxy returned HTTP 404 for an unassigned project, Grafana was healthy and Prometheus reported `up=1` for the backend. A temporary npm DNS failure during warm-pool startup recovered without a manifest change. These checks cover startup and connectivity.
+
+
+
 #### Optional observability with the Kind backend
 
 ```bash
@@ -3668,15 +3695,17 @@ The startup stages before the final background processes execute in sequence. A 
 
 With the flag, the main script starts Prometheus, Loki, Tempo and Alloy before the backend rollout. A Kubernetes ConfigMap named `prompt2app-backend-observability` supplies `OTLP_TRACING_ENABLED=true` and `OTLP_TRACING_ENDPOINT=http://host.docker.internal:4318/v1/traces` to Spring Boot. Without the flag, the ConfigMap sets tracing export to false. Public settings use the ConfigMap and application credentials remain in the existing Secret.
 
-The script handles the two flags independently using a Bash `case` block.
+The script handles the startup flags independently using a Bash `case` block.
 
 ```bash
 skip_build=false
 observability=false
+local_backend=false
 for arg in "$@"; do
     case "$arg" in
         --skip-build) skip_build=true ;;
         --observability) observability=true ;;
+        --local-backend) local_backend=true ;;
         # The actual script also handles --help and unknown options.
     esac
 done
