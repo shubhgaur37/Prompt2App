@@ -1,79 +1,56 @@
 # Prompt2App
 
-An AI application generator with a Spring Boot control plane, React frontend and isolated Kubernetes previews.
+**An AI-powered application builder with live Kubernetes previews and an experimental platform for studying reliable, resource-efficient coding agents.**
 
-## Local setup
+Prompt2App turns natural-language requests into React applications, validates generated code, attempts automatic build repair, and serves working previews in isolated project environments. Its observability stack makes it possible to investigate the model calls, tool executions and deployment stages behind each generation.
 
-Install Docker Desktop, a Java 21 or newer JDK, Node.js 22 with npm, Kind, kubectl and curl. The local setup uses the included Maven wrapper to build the Java 21 JAR and Vite to build the frontend. Kind v0.33.0 is the tested version. Clone the backend and frontend repositories as sibling directories. The startup script expects `../Prompt2AppFrontend` by default. Set `PROMPT2APP_FRONTEND_DIR` to an absolute path if your frontend checkout is elsewhere.
+Built with Spring Boot, Spring AI, React, Kubernetes, Redis, PostgreSQL and MinIO.
 
-On Windows, use a WSL 2 Linux terminal with [Docker Desktop's WSL integration](https://docs.docker.com/desktop/features/wsl/) enabled. Install the development tools in that Linux environment and run the same Bash script there.
+[Demo](#demo) · [Run locally](#run-locally) · [Features](#features) · [Architecture](#architecture) · [Research](#research-motivation) · [Future work](#future-work)
 
-```bash
-git clone -b prod https://github.com/shubhgaur37/Prompt2App.git
-git clone -b prod https://github.com/shubhgaur37/Prompt2AppFrontend.git
-cd Prompt2App
-```
+## Demo
 
-From the backend directory, run:
+<!-- Embed the demo video here. -->
 
-```bash
-./scripts/start-local.sh
-```
+> Build a counter with increment, decrement and reset buttons. Show the last five values below the counter.
 
-On a fresh checkout, the script generates ignored local configuration files under `compose/`.
+Watch the editor stream file changes, then try the buttons in the preview. Ask for an undo button to see how Prompt2App updates an existing project.
 
-| File | Purpose |
-| --- | --- |
-| `compose/local.env` | Local settings, including the Kubernetes namespace |
-| `compose/backend.env` | OpenAI, JWT and optional Stripe credentials |
-| `compose/minio.env` | Backend and read-only preview storage credentials |
+## Run locally
 
-Set your OpenAI API key in `compose/backend.env` and rerun the script. Existing local credentials are reused. To change the namespace, edit `PROMPT2APP_NAMESPACE` in `compose/local.env` or supply it when invoking the script. The default is `prompt2app-dev-namespace`.
+**Dependencies**
 
-```bash
-PROMPT2APP_NAMESPACE=prompt2app-prod ./scripts/start-local.sh
-```
+- Docker Desktop with Docker Compose, Kind (tested with `v0.33.0`) and kubectl.
+- JDK 21 and Node.js 22 with npm. The repository includes the Maven wrapper.
+- Bash, curl and OpenSSL. On Windows, use WSL 2 with [Docker Desktop integration](https://docs.docker.com/desktop/features/wsl/) enabled.
+- An OpenAI or OpenRouter API key.
 
-This command still starts a local Kind environment. In another Kubernetes cluster, the same namespaced manifests can be applied with `kubectl -n <namespace>`. The backend receives its namespace from the pod's metadata, so its Java code needs no environment-specific changes.
+**Start the stack**
 
-The script runs the following sequence.
+- Start Docker Desktop.
+- Clone the backend and frontend repositories into the same parent directory, then enter the backend checkout.
 
-1. Package the backend and compile the frontend locally, then build the backend, frontend and reverse proxy Docker images.
-2. Start the frontend, PostgreSQL and MinIO with Docker Compose.
-3. Start the existing Kind node or create a cluster using the pinned node image.
-4. Load the local images into Kind, provision the MinIO reader and initial React starter, and wait for Redis and the preview pool to become ready.
-5. Apply the Spring Boot and reverse proxy Deployments and wait for them to become ready.
-6. Keep the necessary port-forwards open until you press Ctrl+C.
+  ```bash
+  git clone --branch prod https://github.com/shubhgaur37/Prompt2App.git
+  git clone --branch prod https://github.com/shubhgaur37/Prompt2AppFrontend.git
+  cd Prompt2App
+  ```
 
-| Local endpoint | Purpose |
-| --- | --- |
-| `http://localhost:5173` | Prompt2App editor |
-| `http://localhost:8080` | Spring Boot API |
-| `http://localhost:8081/actuator/health` | Application health |
-| `http://project-1.localhost:8090` | Example project preview |
-| `http://localhost:9001` | MinIO console |
+  The startup script finds the sibling `Prompt2AppFrontend` checkout automatically. If you use a different location, set `PROMPT2APP_FRONTEND_DIR` to its absolute path.
+- From the backend directory, run the startup script. For OpenRouter, use the command in the expandable section below.
 
-When the images already exist, restart without rebuilding them:
+  ```bash
+  ./scripts/start-local.sh
+  ```
 
-```bash
-./scripts/start-local.sh --skip-build
-```
+- OpenAI Responses is the default. The first run creates Git-ignored settings under `compose/`. If the script exits at the key check, fill in `OPENAI_API_KEY` in `compose/backend.env` and run it again.
+- Keep the terminal open for the port-forwards. Once [backend health](http://localhost:8081/actuator/health) reports `UP`, open the [editor](http://localhost:5173), sign up and create a project.
+- Send the [demo prompt](#demo). A successful build opens the preview. **Run Preview** reopens an expired preview from saved files.
 
-To start the full local stack including observability, add `--observability`. The flags can be combined.
+This branch runs Spring Boot inside Kind. For IDE-based development, follow the [dev branch instructions](https://github.com/shubhgaur37/Prompt2App/blob/dev/README.md#run-the-backend-from-intellij). GKE deployment and CI/CD remain planned.
 
-```bash
-./scripts/start-local.sh --observability
-./scripts/start-local.sh --skip-build --observability
-```
-
-Pressing Ctrl+C stops the port-forwards. PostgreSQL and MinIO keep their named volumes, and the Kind cluster remains running. Use the following commands to stop the services when finished:
-
-```bash
-docker compose -f compose/compose.yaml stop
-docker stop prompt2app-execution-control-plane
-```
-
-## Optional OpenRouter provider
+<details>
+<summary><strong>Use OpenRouter instead</strong></summary>
 
 Spring AI uses the same `OPENAI_API_KEY` setting for both providers. Put your OpenRouter key in that setting in `compose/backend.env` (or export it for a single run), then select the OpenRouter endpoint and model.
 
@@ -103,33 +80,57 @@ The script saves settings supplied on the first run in the Git-ignored `compose/
 
 OpenAI's default Responses configuration was also verified to initialize correctly without a live paid request.
 
-## Local architecture
+</details>
 
-[Interactive architecture and system flows](https://shubhgaur37.github.io/Prompt2App/) · [Research motivation and roadmap](https://github.com/shubhgaur37/Prompt2App/blob/dev/README.md#research-motivation)
+<details>
+<summary><strong>Startup order, settings and ports</strong></summary>
 
-Docker Compose runs the React frontend, PostgreSQL and MinIO. Kind runs Spring Boot, Redis, the reverse proxy and two warm preview pods. Spring Boot uses a namespace-scoped ServiceAccount to manage the pods. The preview syncer has its own read-only MinIO account. The browser communicates with the backend and project previews through the forwarded ports.
+1. [The startup script](scripts/start-local.sh) packages the backend, compiles the editor and builds three Docker images.
+2. [Docker Compose](compose/compose.yaml) starts Nginx, PostgreSQL and MinIO. The script creates or reuses the local Kind cluster and loads the backend and proxy images.
+3. [Preview setup](scripts/setup-preview-access.sh) seeds the React starter, creates a read-only MinIO account for the syncer, applies network policies and waits for Redis and the idle pod pool.
+4. With `--observability`, collectors start before Spring Boot. The script deploys the backend and proxy, waits for readiness, then provisions Grafana once the database tables exist.
+5. The script forwards the API, management and proxy ports. Starting again rolls out existing backend and proxy deployments to pick up new settings.
 
-The observability services remain optional in `compose/observability-compose.yaml`. When the startup script receives `--observability`, it starts the collectors before deploying Spring Boot and provisions Grafana after the database tables are available.
+| Local address | Service |
+| --- | --- |
+| [localhost:5173](http://localhost:5173) | React editor served by Nginx |
+| [localhost:8080](http://localhost:8080) | Spring Boot API |
+| [localhost:8081/actuator/health](http://localhost:8081/actuator/health) | Backend health |
+| `project-<id>.localhost:8090` | Live preview for one project |
+| [localhost:9001](http://localhost:9001) | MinIO console |
+| [localhost:3000](http://localhost:3000) | Grafana with monitoring enabled |
 
-## Local monitoring
+The script generates and reuses these Git-ignored files.
 
-When developing with Spring Boot directly on your machine, start PostgreSQL and the preview infrastructure first. After the backend has created its database tables, run the following command.
+| File | Contents |
+| --- | --- |
+| `compose/local.env` | Local namespace, defaulting to `prompt2app-dev-namespace` |
+| `compose/backend.env` | Model settings, JWT signing key and optional Stripe credentials |
+| `compose/minio.env` | Backend and preview reader credentials |
+| `compose/grafana.env` | Database reader password for optional monitoring |
+
+Set `PROMPT2APP_NAMESPACE` in the shell to override the namespace for a run. The backend reads the namespace from its pod metadata.
+
+</details>
+
+<details>
+<summary><strong>Restart or stop the local stack</strong></summary>
+
+Use `./scripts/start-local.sh --skip-build` to reuse existing images. Omit the flag after changing application code. The script accepts `--observability` and `--skip-build` when the required images already exist.
+
+Press **Ctrl+C** to close the port-forwards and optional log follower. The containers keep running. To stop the default local stack while retaining its volumes, run the following commands.
 
 ```bash
-./scripts/setup-observability.sh
+docker compose -f compose/compose.yaml -f compose/observability-compose.yaml stop
+docker stop prompt2app-execution-control-plane
 ```
 
-Both startup paths create an ignored `compose/grafana.env` file, grant Grafana read access to selected usage statistics and provision the same dashboards. Open [Grafana](http://localhost:3000) and sign in with `admin` / `admin` on a fresh local installation. The Prompt2App dashboard folder contains application health, deployment performance, AI usage and generation reliability dashboards. Data sources and dashboards are automatically provisioned from `compose/observability/grafana/`.
+</details>
 
-When Spring Boot runs in Kind, the startup script configures its tracing flag and `http://host.docker.internal:4318/v1/traces` OTLP endpoint using a Kubernetes ConfigMap. Prometheus scrapes Actuator through the management port-forward on 8081. The script also follows the backend container's stdout through `kubectl logs` and appends it to `logs/prompt2app-kind.log`. Alloy tails this file alongside the local JVM's Logback file. The same service label and trace IDs make the existing Grafana log and trace links work in either mode. Keep the startup script running to maintain the forwards and log follower.
+<details>
+<summary><strong>Build the container images locally</strong></summary>
 
-The startup script checks for conflicting API and preview ports before starting and restarts pods in existing backend and proxy Deployments to load their new configuration. The observability setup recreates its Grafana container to reload provisioning while retaining its data volume.
-
-To investigate a generation, open the [AI usage dashboard](http://localhost:3000/d/prompt2app-ai-usage) and click a Trace ID in the invocation table. In Tempo, the log icon beside a span opens its related Loki logs. Expanding a log line shows an Open trace link back to Tempo.
-
-## Build the images locally
-
-The startup script builds all three images automatically. To build them manually from the sibling checkouts:
+The startup script builds the images automatically. To build the frontend image manually, run these commands from the backend checkout with the editor cloned alongside it.
 
 ```bash
 cd ../Prompt2AppFrontend
@@ -137,12 +138,191 @@ npm ci
 VITE_API_BASE_URL=http://localhost:8080 VITE_PREVIEW_DOMAIN=localhost npm run build
 docker build -t prompt2app-frontend:local .
 cd ../Prompt2App
+```
+
+The frontend Dockerfile copies the compiled `dist/` directory into an Nginx image. The local Compose service uses the tag `prompt2app-frontend:local`.
+
+To prepare the other two local images from the backend repository, run:
+
+```bash
 ./mvnw --batch-mode -DskipTests package
 docker build -t prompt2app-backend:local .
 docker build -t preview-reverse-proxy:latest proxy
-./scripts/start-local.sh --skip-build
 ```
 
-For production, a GKE deployment with CI/CD and independently published images or hosted frontend remains planned.
+You can then start the stack using `./scripts/start-local.sh --skip-build`.
 
-See [learnings/README.md](learnings/README.md) for the implementation history, design decisions and verification details.
+</details>
+
+## Features
+
+| Capability | What Prompt2App supports |
+| --- | --- |
+| AI-assisted development | Streaming chat, file-tree context, selective file reads, iterative editing and saved conversation history. |
+| Build and recovery | Dependency installation, TypeScript and build validation, one automatic repair attempt, and user-triggered repair for browser runtime errors. |
+| Live previews | Kubernetes warm-pod allocation, Vite hot module replacement, Redis-based routing, inactivity expiry and scheduled cleanup. |
+| Collaboration | JWT authentication, project sharing, role-based access and source code download as a ZIP. |
+| Observability | Per-model-call usage records, application metrics, distributed traces, correlated logs and provisioned Grafana dashboards. |
+| Reproducibility | Scripted local startup with Docker Compose, Kind and optional observability. |
+
+The [implementation guide](learnings/README.md) covers design decisions, failure scenarios and testing evidence in more detail.
+
+## Architecture
+
+The current backend is a Spring Boot modular monolith. Kubernetes manages preview execution, Redis coordinates project operations, and persistent storage is independent of the preview pods. This keeps the local deployment manageable while leaving clear boundaries for future service extraction.
+
+[**Open the interactive 3D architecture**](https://shubhgaur37.github.io/Prompt2App/) · [Explore the source map](https://shubhgaur37.github.io/Prompt2App/system.html)
+
+[![The React editor calls Spring Boot for chat and the reverse proxy for previews. Both services use Redis and reach the project pod.](docs/diagrams/architecture-3d.png)](https://shubhgaur37.github.io/Prompt2App/)
+
+Select a flow to highlight its arrows, then choose a numbered step or a service to narrow the view. **Auto repair** follows a failed build through its single retry. **Cleanup** explains expiry and pod deletion. **Monitor** shows the optional observability stack separately.
+
+The browser uses two connections. Spring Boot streams chat and build progress on port `8080`. Once the preview is ready, the browser loads a project URL such as `http://project-1.localhost:8090`. The reverse proxy looks up that hostname in Redis and forwards the request to the right pod.
+
+### Component responsibilities
+
+| Layer | Components | Responsibility |
+| --- | --- | --- |
+| Client | React, Nginx | Chat, project management, code viewing and preview controls. |
+| Application | Spring Boot, Spring AI | Authorization, generation, tool execution, persistence, build orchestration and preview lifecycle. |
+| Execution | Kind, Kubernetes, Vite | Claim isolated preview pods, validate code and serve the development app. |
+| Coordination | Redis, Node.js reverse proxy | Project locks, expiring routes, lifecycle streams and preview traffic forwarding. |
+| Persistence | PostgreSQL, MinIO | Project metadata, membership, chat history and usage records in PostgreSQL, source objects in MinIO. |
+| Observability | Micrometer, Prometheus, Alloy, Loki, Tempo, Grafana | Application metrics, logs, traces and usage analysis. |
+
+### Follow a request
+
+<details open>
+<summary><strong>Generation and automatic repair</strong> · When does chat trigger a build?</summary>
+
+[![A prompt streams a reply. Saving file edits triggers deployment. One eligible failure can loop back to the model, while a second failure ends the request.](docs/diagrams/generation.svg)](https://shubhgaur37.github.io/Prompt2App/generation.html)
+
+`POST /api/chat/stream` keeps one server-sent event stream open through generation, saving and deployment. The model can request existing files with `Read_Files`. A chat-only answer finishes after saving.
+
+If dependency installation, TypeScript or the build exits with code 1–127, the backend can send diagnostics back to the model **once**. The repair reuses the generation ID and appends events to the same assistant message. If the repair produces no edits or the next build fails, the user can still read the saved chat and diagnostics.
+
+Browser errors follow a separate path. **Fix issues** sends the collected runtime errors together as a new generation.
+
+[Interactive generation flow](https://shubhgaur37.github.io/Prompt2App/generation.html) · [Repair rules](src/main/java/com/Shubh/Projects/Prompt2App/service/BuildErrorResolverService.java) · [Streaming details](learnings/README.md#phase-23)
+
+</details>
+
+<details>
+<summary><strong>Deployment</strong> · How does a project get a preview?</summary>
+
+[![Deployment takes a project lock, reuses a healthy pod or claims an idle one, builds the project and checks Vite before registering a route.](docs/diagrams/deployment.svg)](https://shubhgaur37.github.io/Prompt2App/deployment.html)
+
+Automatic deployment and **Run Preview** use the same project lock. A competing manual deployment receives HTTP 409. Kubernetes maintains **two idle pods** and replaces each one as it is claimed.
+
+The syncer copies files from MinIO into the runner’s workspace. The runner installs dependencies when the saved package hash or installed modules are missing, or when `package.json` changes. It runs `tsc --noEmit` and `pnpm run build`. Spring Boot waits for Vite to respond before registering the route and returning the preview URL.
+
+[Interactive deployment flow](https://shubhgaur37.github.io/Prompt2App/deployment.html) · [Deployment service](src/main/java/com/Shubh/Projects/Prompt2App/service/impl/KubernetesDeploymentService.java) · [Warm pool](k8s/dev/preview-pods.yml)
+
+</details>
+
+<details>
+<summary><strong>Preview lifecycle</strong> · What happens when a tab sits idle?</summary>
+
+[![Activity renews a route. After expiry, a redeployment can restore it before cleanup. A stopped pod or repeated connection refusals can also trigger cleanup.](docs/diagrams/previews.svg)](https://shubhgaur37.github.io/Prompt2App/previews.html)
+
+The local route expires after **90 seconds** without reported activity. Opening or interacting with the preview renews a live route. The editor checks `GET /api/projects/{projectId}/preview/status` on open and every 10 seconds. These checks let viewers discover a preview or close an expired one without extending its lifetime.
+
+The reaper scans assigned pods with a **60-second delay** between scans. A redeployment that gets the project lock first can reuse a healthy pod. If cleanup gets the lock, it rechecks the assignment, route and pod version before deleting. Deleting a project also uses this lock and removes its route immediately.
+
+[Interactive lifecycle](https://shubhgaur37.github.io/Prompt2App/previews.html) · [Reaper](src/main/java/com/Shubh/Projects/Prompt2App/service/impl/PodReaperService.java) · [Routing and activity](proxy/index.js)
+
+</details>
+
+### Monitoring
+
+Start with `./scripts/start-local.sh --observability` to provision [Grafana](http://localhost:3000). A fresh local installation uses `admin` for both username and password.
+
+| Question | Dashboard |
+| --- | --- |
+| Which HTTP requests are slow? | [Application health](http://localhost:3000/d/prompt2app-health) |
+| Which build stage took the most time? | [Deployment performance](http://localhost:3000/d/prompt2app-deployment) |
+| Which model calls used the most tokens? | [AI usage](http://localhost:3000/d/prompt2app-ai-usage) |
+| How often does a generation need repair? | [Generation reliability](http://localhost:3000/d/prompt2app-generation-reliability) |
+
+<details>
+<summary><strong>Trace a generation from a dashboard to its logs</strong></summary>
+
+[![Prometheus scrapes Actuator, Alloy forwards logs to Loki and traces to Tempo, and Grafana reads these stores alongside PostgreSQL usage data.](docs/diagrams/monitoring.svg)](https://shubhgaur37.github.io/Prompt2App/monitoring.html)
+
+In **AI usage**, find **Investigate individual LLM calls** and select a **Trace ID**. Tempo shows the request timeline. Choose the log icon beside a span to search Loki for matching entries. **Open trace** on a matching log line takes you back to Tempo.
+
+Prometheus scrapes Actuator every 15 seconds. The startup script follows backend pod output into `logs/prompt2app-kind.log`. Alloy reads that file and forwards application logs to Loki. Spring Boot sends spans to Alloy over OTLP, and Alloy batches them for Tempo. Grafana reads selected usage columns through a read-only PostgreSQL role.
+
+When using the dev branch with a backend running directly on your machine, run `./scripts/setup-observability.sh` after Spring Boot creates the database tables. Alloy also reads the local JVM log at `logs/prompt2app.log`.
+
+[Interactive monitoring flow](https://shubhgaur37.github.io/Prompt2App/monitoring.html) · [Dashboard definitions](compose/observability/grafana/dashboards) · [Metric calculations](learnings/README.md#custom-generation-metrics)
+
+</details>
+
+## Research motivation
+
+Coding agents can produce convincing responses while generating code that fails to compile or does not satisfy a task. They can also spend additional inference on repeated tool calls, large contexts and unsuccessful repair attempts. Prompt2App is designed to make these trade-offs measurable through an application that generates, builds and serves real projects.
+
+The research objective is to investigate how agent design and context management affect **generation reliability, inference efficiency and end-to-end latency**.
+
+### What can be measured today?
+
+Prompt2App records individual model calls in PostgreSQL and aggregates operational metrics in Prometheus. A generation ID groups calls from one user request, including tool rounds and automatic repair. Trace IDs allow individual execution records to be investigated alongside application spans and logs.
+
+| Research question | Signals to compare |
+| --- | --- |
+| How reliable is generated code? | First-pass build success, successful repairs, exhausted repairs and generation failures. |
+| What does automatic repair cost? | Extra model calls, input/output tokens and time to reach a working preview. |
+| How efficient is tool use? | Tool duration, repeated file-read batches and model invocations per generation. |
+| Does context reuse improve inference efficiency? | Provider-reported cached input tokens and time to first text. |
+| Where is the end-to-end latency spent? | Model execution, file persistence, deployment-stage timings and repair duration. |
+
+Provider-reported cache counts measure reported token reuse. Internal KV-cache behavior would require inference-server telemetry. Build success is a useful automated reliability signal, while functional correctness requires task-specific tests.
+
+### Planned experimental methodology
+
+- Create a versioned benchmark of generation and editing tasks, including dependency changes and deliberately introduced build errors.
+- Run each task multiple times with fixed model settings and equivalent starting files.
+- Compare context strategies, file-read policies and automatic repair budgets using the same benchmark.
+- Report success rates, token consumption, repeated tool calls, latency distributions and cost per successful task.
+- Export execution-level datasets containing model, generation ID, invocation order, tool activity, build outcome and timing for reproducible statistical analysis.
+
+These experiments are planned. The existing dashboards and usage records provide the foundation for collecting results.
+
+## Future work
+
+### Distributed architecture
+
+The current modular monolith is the baseline for future experiments with distributed execution. The proposed evolution is to extract the generation and preview-management workloads into independently scalable services while retaining a unified client-facing API.
+
+| Planned improvement | Motivation |
+| --- | --- |
+| Separate generation workers | Scale LLM and tool workloads independently of HTTP requests and preview management. |
+| Dedicated build and preview service | Isolate pod orchestration, build verification, route management and cleanup. |
+| Durable asynchronous jobs | Use a queue or stream with explicit job states, acknowledgements and bounded retries so work can recover from worker restarts. |
+| Reliable event delivery | Preserve generation IDs and event ordering across services. Use idempotent consumers and durable state transitions to handle retries and duplicate deliveries. |
+| Production deployment | Target GKE with CI/CD, published container images or a separately hosted frontend, managed credentials, resource limits, authenticated preview access and health-based scaling. |
+
+One research direction is to compare the existing monolith and a distributed implementation under concurrent generation workloads, measuring queueing delay, throughput, failure recovery and operational cost. Service separation and production deployment remain future work.
+
+### Agent reliability and efficiency
+
+- Experiment with context compaction, selective retrieval and detection of redundant tool calls.
+- Evaluate repair strategies against both build checks and functional tests.
+- Study token-aware scheduling and model selection under different budget and latency constraints.
+- Extend the current telemetry into a reproducible generation-level and tool-level research dataset.
+
+### Product and platform
+
+- Add user-facing usage dashboards, subscription management and token-limit enforcement.
+- Introduce chat memory with explicit context limits.
+- Strengthen preview access controls and isolation for multi-tenant production use.
+- Expand automated integration and concurrency tests for generation, deployment and cleanup.
+
+## References
+
+- [Lovable](https://lovable.dev/) inspired the chat and live preview workflow.
+- [Archify](https://github.com/tt-a1i/archify) generated the interactive source map and flowcharts.
+- [Spring AI](https://docs.spring.io/spring-ai/reference/) covers chat clients, advisors and tool calling.
+- [Kind](https://kind.sigs.k8s.io/) runs the local Kubernetes cluster in Docker.
+- [Implementation guide](learnings/README.md) documents the project’s design decisions, concurrency scenarios and testing notes.
