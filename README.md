@@ -23,7 +23,7 @@ Watch the editor stream file changes, then try the buttons in the preview. Ask f
 - Docker Desktop with Docker Compose, Kind (tested with `v0.33.0`) and kubectl.
 - JDK 21 and Node.js 22 with npm. The repository includes the Maven wrapper.
 - Bash, curl and OpenSSL. On Windows, use WSL 2 with [Docker Desktop integration](https://docs.docker.com/desktop/features/wsl/) enabled.
-- An OpenAI API key.
+- An OpenAI or OpenRouter API key.
 
 **Start the stack**
 
@@ -37,7 +37,7 @@ Watch the editor stream file changes, then try the buttons in the preview. Ask f
   ```
 
   The startup script finds the sibling `Prompt2AppFrontend` checkout automatically. If you use a different location, set `PROMPT2APP_FRONTEND_DIR` to its absolute path.
-- From the backend directory, run the startup script.
+- From the backend directory, run the startup script. For OpenRouter, use the command in the expandable section below.
 
   ```bash
   ./scripts/start-local.sh
@@ -78,6 +78,27 @@ You can reuse the frontend and proxy images with `--local-backend --skip-build`.
 | Preview pool and reverse proxy | Kind | Kind |
 | Frontend, PostgreSQL, MinIO | Docker Compose | Docker Compose |
 | Optional observability | Docker Compose | Docker Compose |
+
+<details>
+<summary><strong>Use OpenRouter instead</strong></summary>
+
+Spring AI uses the same `OPENAI_API_KEY` setting for both providers. Put your OpenRouter key in that setting in `compose/backend.env` (or export it for a single run), then select the OpenRouter endpoint and model.
+
+```bash
+LLM_BASE_URL=https://openrouter.ai/api/v1 \
+LLM_API_MODE=chat-completions \
+LLM_MODEL=particle-ai/particle-1:free \
+LLM_TEMPERATURE=0.2 \
+./scripts/start-local.sh
+```
+
+If you keep an OpenRouter key under a separate variable in your shell, you can also prefix the command with `OPENAI_API_KEY="$OPENROUTER_API_KEY"` to override the key for that run.
+
+The script saves settings supplied on the first run in the Git-ignored `compose/backend.env`. On later runs, explicitly supplied shell settings override saved provider settings for that startup. To return to OpenAI, use an OpenAI key and the default OpenAI endpoint, Responses API and model. See [the example settings](compose/backend.env.example) for persistent configuration.
+
+The Particle-1 example was verified with Spring AI streaming, a tool call and per-invocation token usage. Choose a model that supports streaming and tool calls. The default OpenAI Responses model uses low reasoning effort. Set `LLM_RESPONSES_TEMPERATURE` only for Responses models that accept it.
+
+</details>
 
 <details>
 <summary><strong>Startup order, settings and ports</strong></summary>
