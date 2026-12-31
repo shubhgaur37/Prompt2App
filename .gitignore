@@ -1,5 +1,11 @@
 HELP.md
 target/
+compose/minio.env
+compose/backend.env
+compose/local.env
+compose/grafana.env
+logs/
+/proxy.zip
 .mvn/wrapper/maven-wrapper.jar
 !**/src/main/**/target/
 !**/src/test/**/target/

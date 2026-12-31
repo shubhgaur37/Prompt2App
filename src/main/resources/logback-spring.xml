@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+
+<configuration>
+
+    <!-- Directory used to store application logs for collection by Grafana Alloy. -->
+    <property name="LOG_PATH" value="logs"/>
+
+    <!--
+        Define a consistent logging format for console and file output.
+
+        Include trace and span IDs from MDC to correlate logs with traces
+        stored in Grafana Tempo. Include the UTC offset so Alloy knows the event time.
+
+        Retain the fully qualified logger name using %logger instead of
+        %logger{36} to enable precise package-level and class-level filtering
+        in Grafana without ambiguity between similarly named classes.
+    -->
+    <property name="LOG_PATTERN"
+              value="%d{yyyy-MM-dd HH:mm:ss.SSSXXX} [%thread] %-5level [%X{traceId:-},%X{spanId:-}] %logger - %msg%n"/>
+
+    <!-- Write application logs to the console for local development and debugging. -->
+    <appender name="CONSOLE"
+              class="ch.qos.logback.core.ConsoleAppender">
+
+        <encoder>
+            <pattern>${LOG_PATTERN}</pattern>
+        </encoder>
+
+    </appender>
+
+    <!--
+        Persist application logs to a file monitored by Grafana Alloy.
+        Alloy collects and forwards these logs to Loki for storage and querying.
+    -->
+    <appender name="FILE"
+              class="ch.qos.logback.core.rolling.RollingFileAppender">
+
+        <!-- Active log file monitored by Alloy. -->
+        <file>${LOG_PATH}/prompt2app.log</file>
+
+        <!--
+            Rotate log files based on date and file size to prevent
+            uncontrolled disk consumption.
+        -->
+        <rollingPolicy class="ch.qos.logback.core.rolling.SizeAndTimeBasedRollingPolicy">
+
+            <!-- Compress archived logs to reduce disk usage. -->
+            <fileNamePattern>${LOG_PATH}/archive/prompt2app-%d{yyyy-MM-dd}.%i.log.gz</fileNamePattern>
+
+            <!-- Rotate the active log file when it reaches 10 MB. -->
+            <maxFileSize>10MB</maxFileSize>
+
+            <!-- Retain archived logs for up to 14 days. -->
+            <maxHistory>14</maxHistory>
+
+            <!-- Limit the total disk space occupied by archived logs. -->
+            <totalSizeCap>1GB</totalSizeCap>
+
+        </rollingPolicy>
+
+        <encoder>
+            <pattern>${LOG_PATTERN}</pattern>
+        </encoder>
+
+    </appender>
+
+    <!--
+        Use INFO as the default logging level to retain operational events,
+        warnings and failures while avoiding excessive diagnostic output.
+
+        This reduces logging overhead during concurrent AI generation
+        experiments and prevents unnecessary ingestion into Loki.
+
+        Package-specific logging levels can be overridden through
+        application.yaml whenever detailed troubleshooting is required.
+    -->
+    <root level="INFO">
+
+        <!-- Write logs to the console. -->
+        <appender-ref ref="CONSOLE"/>
+
+        <!-- Persist logs for collection by Grafana Alloy. -->
+        <appender-ref ref="FILE"/>
+
+    </root>
+
+</configuration>

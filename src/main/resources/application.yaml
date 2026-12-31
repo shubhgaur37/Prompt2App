@@ -1,9 +1,63 @@
+# todo: deleted Project consideration in other queries
 preview:
+  # The deployment service and pod reaper always operate in this namespace.
+  namespace: ${PROMPT2APP_NAMESPACE:prompt2app-dev-namespace}
   # Browsers resolve project-specific .localhost names to loopback without /etc/hosts entries.
   # Deployment environments can override this property through PREVIEW_DOMAIN.
   domain: localhost
+  # ${ENV_VAR:default} reads an environment variable or uses the default (900 seconds).
+  inactivity-timeout-seconds: ${PREVIEW_INACTIVITY_TIMEOUT_SECONDS:90}
+  # Check for expired assigned pods once a minute.
+  reaper-interval-ms: ${PREVIEW_REAPER_INTERVAL_MS:60000}
+
+management:
+  server:
+    # A separate local management port for Prometheus and configuration refresh.
+    port: ${MANAGEMENT_PORT:8081}
+    address: ${MANAGEMENT_ADDRESS:127.0.0.1}
+  endpoints:
+    web:
+      exposure:
+        include: health,info,prometheus,refresh
+  tracing:
+    export:
+      otlp:
+        # The local Kubernetes setup can run with the observability stack stopped.
+        enabled: ${OTLP_TRACING_ENABLED:true}
+    sampling:
+      # Keep every trace in local development so we can correlate logs and spans.
+      # Reduce sampling in an environment with higher traffic if required.
+      probability: ${TRACING_SAMPLING_PROBABILITY:1.0}
+  otlp:
+    metrics:
+      export:
+        # Prometheus already scrapes our metrics. Disable the starter's OTLP metric push.
+        enabled: false
+  logging:
+    export:
+      otlp:
+        # Alloy already reads the application log written by Logback.
+        enabled: false
+  opentelemetry:
+    resource-attributes:
+      # Match the service name used by Alloy when forwarding application logs.
+      service.name: prompt2app-backend
+      deployment.environment.name: ${APP_ENVIRONMENT:development}
+    tracing:
+      export:
+        otlp:
+          # Spring Boot sends completed spans over OTLP/HTTP to Alloy.
+          # Alloy batches them and forwards them to Tempo over gRPC.
+          endpoint: ${OTLP_TRACING_ENDPOINT:http://localhost:4318/v1/traces}
 
 spring:
+  config:
+    # IntelliJ can read the ignored local credentials files. Kubernetes supplies
+    # the same settings as environment variables from a Secret.
+    import:
+      - optional:file:./compose/minio.env[.properties]
+      - optional:file:./compose/backend.env[.properties]
+      - optional:file:./compose/local.env[.properties]
   application:
     name: Prompt2App
 
@@ -18,19 +72,88 @@ spring:
       request-timeout: 30m
 
   datasource:
-    url: jdbc:postgresql://localhost:9000/AppDB
-    username: user
-    password: password
+    # On Kubernetes PostgreSQL is reached through its ExternalName Service.
+    url: ${SPRING_DATASOURCE_URL:jdbc:postgresql://localhost:5432/prompt2app}
+    username: ${SPRING_DATASOURCE_USERNAME:postgres}
+    password: ${SPRING_DATASOURCE_PASSWORD:postgres}
 
+  # redis configuration
+  data:
+    redis:
+      # The local IDE reaches Redis through a port-forward. Pods use redis-service.
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+
+
+  # Only enable this block to migrate an existing chat_events.id from IDENTITY.
+  # mode: always runs the configured SQL script on every startup, including on
+  # PostgreSQL, before Hibernate updates the schema. Fresh databases can skip it.
+  # sql:
+  #   init:
+  #     mode: always
+  #     schema-locations: classpath:db/chat-event-sequence.sql
   jpa:
     hibernate:
       ddl-auto: update
-    show-sql: true
+#    show-sql: true
 
     properties:
       hibernate:
-#        dialect: org.hibernate.dialect.PostgreSQLDialect
-        format_sql: true #pretty print
-
+        #        dialect: org.hibernate.dialect.PostgreSQLDialect
+#        format_sql: true #pretty print
+        # Group inserts by entity type so compatible statements can share a JDBC batch.
+        order_inserts: true
+        jdbc:
+          # Maximum statements per batch. saveAll alone does not enable batching.
+          batch_size: 25
+  # Spring AI related config
+  ai:
+    openai:
+      api-key: ${OPENAI_API_KEY}
+      # The SDK appends /responses to this base URL.
+      base-url: https://api.openai.com/v1
+      chat:
+        # gpt-6.2-sol requires the Responses API to use reasoning and function tools together.
+        api: responses
+      responses:
+        # Spring AI defaults to 60s per OpenAI call, even while tokens arrive.
+        # Allow longer generations while keeping each call below the MVC timeout.
+        timeout: 5m
+        model: gpt-6.2-sol
+        reasoning-effort: low
 jwt:
   secret-key: ${JWT_SECRET_KEY}
+
+stripe:
+  api:
+    secret: ${STRIPE_API_SECRET:}
+
+  webhook:
+    secret: ${STRIPE_WEBHOOK_SECRET:}
+
+client.url: ${CLIENT_URL:http://localhost:8080}
+
+# commented for alloy and logback config
+#logging:
+#  level:
+#    # Keeps framework noise low
+#    root: INFO
+#    # Shows your custom debug logs for webhooks & payment processing
+#    com.Shubh.Projects.Prompt2App: DEBUG
+#    # SimpleLoggerAdvisor can print full prompts, tool results and generated source at DEBUG.
+#    org.springframework.ai: DEBUG
+#    # Shows how many statements Hibernate executes in each JDBC batch.
+#    org.hibernate.orm.jdbc.batch: TRACE
+##    to trace errors in
+##    org.springframework.web.context.request.async: TRACE
+##    org.springframework.web.servlet.DispatcherServlet: DEBUG
+
+
+# minio config
+
+minio:
+  url: ${MINIO_URL:http://localhost:9000} # Kubernetes uses minio-service:9000.
+  access-key: ${MINIO_ROOT_USER:minioadmin}
+  secret-key: ${MINIO_ROOT_PASSWORD} # Backend retains write access; previews use a separate reader.
+#  region: us-east-1                # Dummy region required by AWS SDK v2
+  path-style-access: true          # Required so requests go to localhost:9000/projects
