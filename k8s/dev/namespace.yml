@@ -1,3 +1,5 @@
+# Default namespace for manual local setup. The startup script generates the
+# Namespace with the selected PROMPT2APP_NAMESPACE instead.
 apiVersion: v1
 kind: Namespace
 metadata:

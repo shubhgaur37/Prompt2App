@@ -2,7 +2,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: reverse-proxy
-  namespace: prompt2app-dev-namespace
 
 spec:
   replicas: 1
@@ -38,6 +37,11 @@ spec:
           # instead of attempting to pull it from a remote registry.
           # If the image is unavailable locally, Kubernetes attempts to pull it.
           imagePullPolicy: IfNotPresent
+
+          # Enable detailed preview-activity logs in the local development cluster.
+          env:
+            - name: NODE_DEBUG
+              value: preview-activity
 
           # Unlike the warm preview Pods, the reverse proxy starts
           # immediately using the ENTRYPOINT and CMD defined in its image.
@@ -84,3 +88,20 @@ spec:
           # it externally.
           ports:
             - containerPort: 80
+
+---
+
+# Gives the reverse proxy a stable Service name even when its pod is replaced.
+# Local port-forwarding uses this Service to reach the matching pod on port 80.
+apiVersion: v1
+kind: Service
+metadata:
+  name: reverse-proxy-service
+spec:
+  type: ClusterIP
+  selector:
+    app: reverse-proxy
+  ports:
+    - protocol: TCP
+      port: 80
+      targetPort: 80

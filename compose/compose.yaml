@@ -1,0 +1,110 @@
+# Maintain a consistent Compose project identity regardless
+# of the directory containing the Compose configuration.
+name: prompt2app
+
+services:
+
+  # The frontend runs as static files served by Nginx. Its browser talks to
+  # Spring Boot through the local Kubernetes port-forward on port 8080.
+  frontend:
+    image: prompt2app-frontend:local
+    build:
+      context: ${PROMPT2APP_FRONTEND_DIR:-../../Prompt2AppFrontend}
+    ports:
+      - "127.0.0.1:5173:80"
+
+  # PostgreSQL database for application data and research telemetry.
+  postgres:
+    image: postgres:17
+    container_name: prompt2app-postgres
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: prompt2app
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+
+    ports:
+      - "5432:5432"
+
+    volumes:
+      # Persist database records across container recreation.
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      # Verify that PostgreSQL is accepting connections.
+      test: ["CMD-SHELL", "pg_isready -U postgres -d prompt2app"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # S3-compatible object storage for generated application files.
+  minio:
+    image: cgr.dev/chainguard/minio:latest
+    container_name: prompt2app-minio
+    restart: unless-stopped
+
+    # Start the object storage server and management console.
+    command: server /data --console-address ":9001"
+
+    # Generated locally by scripts/setup-preview-access.sh. The root password
+    # is private so a preview cannot bypass its read-only MinIO account.
+    env_file:
+      - ./minio.env
+
+    ports:
+      - "9000:9000" # S3 API
+      - "9001:9001" # Management console
+
+    volumes:
+      # Persist stored objects across container recreation.
+      - minio_data:/data
+
+    healthcheck:
+      # The Chainguard image includes mc but does not include curl.
+      # Use MinIO's readiness probe to check the local server.
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  # One-off provisioning of the preview syncer's restricted MinIO account.
+  minio-preview-init:
+    image: cgr.dev/chainguard/minio-client:latest-dev
+    profiles: ["setup"]
+    depends_on:
+      minio:
+        condition: service_healthy
+    env_file:
+      - ./minio.env
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb --ignore-existing local/projects
+        mc mb --ignore-existing local/project-starters
+        # Seed a fresh installation once. Preserve the template in existing storage.
+        if ! mc stat local/project-starters/prompt2app-react-starter-v1/package.json >/dev/null 2>&1; then
+          mc mirror --overwrite /starter/ local/project-starters/prompt2app-react-starter-v1/
+        fi
+        mc admin policy create local preview-readonly /policies/preview-readonly.json
+        mc admin user add local "$$MINIO_PREVIEW_USER" "$$MINIO_PREVIEW_PASSWORD"
+        mc admin policy attach local preview-readonly --user "$$MINIO_PREVIEW_USER"
+    volumes:
+      # MinIO uses the S3-compatible IAM policy format. The bucket rule allows
+      # listing and listening for changes. The object rule allows downloads.
+      # Writes and deletes are denied because the policy grants no such actions.
+      - ./minio/preview-readonly.json:/policies/preview-readonly.json:ro
+      - ./minio/starter:/starter:ro
+
+# Persistent storage for application infrastructure.
+volumes:
+  postgres_data:
+  minio_data:
+
+# Shared bridge network for application and observability services.
+# Docker Compose automatically creates and manages this network.
+networks:
+  default:
+    name: prompt2app-network
+    driver: bridge

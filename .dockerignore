@@ -1,0 +1,6 @@
+# Only the executable backend JAR is needed by this runtime image.
+*
+!Dockerfile
+!target/
+target/*
+!target/Prompt2App-*.jar

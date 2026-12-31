@@ -1,0 +1,121 @@
+# Spring Boot uses its Pod's service account to authenticate to the Kubernetes
+# API. Fabric8 automatically discovers these in-cluster credentials.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: prompt2app-backend
+
+---
+
+# The backend lists, claims, executes commands inside and deletes preview pods.
+# A namespaced Role grants these operations without cluster-wide permissions.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: preview-pod-manager
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "update", "patch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/exec"]
+    verbs: ["get", "create"]
+
+---
+
+# Connect the permissions to the identity used by the backend Pod.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: prompt2app-backend
+subjects:
+  - kind: ServiceAccount
+    name: prompt2app-backend
+    # Defaults to the RoleBinding's own namespace.
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: preview-pod-manager
+
+---
+
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: prompt2app-backend
+spec:
+  replicas: 1
+  # Keep local schema initialization to one Spring Boot instance during updates.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: prompt2app-backend
+  template:
+    metadata:
+      labels:
+        app: prompt2app-backend
+    spec:
+      serviceAccountName: prompt2app-backend
+      containers:
+        - name: backend
+          # Images are built locally and loaded into Kind by the startup script.
+          image: prompt2app-backend:local
+          imagePullPolicy: IfNotPresent
+          envFrom:
+            # The startup script creates this Secret from ignored local files.
+            - secretRef:
+                name: prompt2app-backend-secrets
+            # The startup script sets the tracing flag and Docker host OTLP endpoint.
+            - configMapRef:
+                name: prompt2app-backend-observability
+          env:
+            # The Downward API injects the actual namespace of this backend Pod.
+            - name: PROMPT2APP_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            # ExternalName points PostgreSQL and MinIO at the Docker host.
+            - name: SPRING_DATASOURCE_URL
+              value: jdbc:postgresql://postgres-service:5432/prompt2app
+            - name: MINIO_URL
+              value: http://minio-service:9000
+            # Redis is inside the same namespace and has a ClusterIP Service.
+            - name: SPRING_DATA_REDIS_HOST
+              value: redis-service
+            - name: MANAGEMENT_ADDRESS
+              value: 0.0.0.0
+            - name: TZ
+              value: Asia/Kolkata
+          ports:
+            - containerPort: 8080
+              name: http
+            - containerPort: 8081
+              name: management
+          # Wait for Spring Boot and its dependencies before serving requests.
+          readinessProbe:
+            httpGet:
+              path: /actuator/health
+              port: management
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+
+---
+
+# The startup script forwards the API and management ports to localhost.
+apiVersion: v1
+kind: Service
+metadata:
+  name: prompt2app-backend
+spec:
+  type: ClusterIP
+  selector:
+    app: prompt2app-backend
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: management
+      port: 8081
+      targetPort: management

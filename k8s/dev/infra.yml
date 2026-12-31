@@ -13,7 +13,7 @@
 # The destination port is specified by the client rather than the Service.
 # For example, the syncer container defines the MinIO endpoint as:
 #
-# http://minioadmin:minioadmin@minio-service:9000
+# http://<preview-reader-credentials>@minio-service:9000
 #
 # Kubernetes DNS resolves minio-service to host.docker.internal while retaining
 # the destination port specified by the client.
@@ -38,7 +38,18 @@ apiVersion: v1
 kind: Service
 metadata:
   name: minio-service
-  namespace: prompt2app-dev-namespace
+spec:
+  type: ExternalName
+  externalName: host.docker.internal
+
+---
+
+# PostgreSQL lives in Compose alongside MinIO. Spring Boot uses this stable
+# service name from inside Kind, while the database retains its Docker volume.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres-service
 spec:
   type: ExternalName
   externalName: host.docker.internal
@@ -52,9 +63,8 @@ spec:
 # Redis acts as a shared routing registry between the Spring Boot deployment
 # service and the Node.js reverse proxy, mapping project IDs to preview Pods.
 #
-# Redis runs inside Kubernetes because routing information is temporary
-# and can be reconstructed from Kubernetes through reconciliation.
-# Persistent storage is therefore not configured for local development.
+# Redis runs inside Kubernetes because routes, deployment locks and preview
+# events belong to the current cluster and must not survive its restart.
 #
 # A Deployment manages Pods through a ReplicaSet, maintaining the desired
 # replica count and replacing Pods when necessary.
@@ -63,7 +73,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: redis-server
-  namespace: prompt2app-dev-namespace
 spec:
 # Increasing the Deployment replica count creates independent Redis instances.
 # Kubernetes does not automatically replicate application-level data.
@@ -97,10 +106,24 @@ spec:
         - name: redis
           image: redis:7-alpine
 
+          # Redis normally writes periodic RDB snapshots even without a PVC.
+          # Disable RDB and AOF persistence so a restarted Redis starts empty.
+          # A Kind restart may change pod IPs, making the old routes invalid.
+          # PostgreSQL and MinIO still retain the actual project data.
+          args: ["redis-server", "--save", "", "--appendonly", "no"]
+
           # Documents the container's listening port; does not expose
           # the container externally or perform port mapping.
           ports:
             - containerPort: 6379
+
+          # A running Redis container may still be starting. Check that the
+          # server answers PING before the startup script continues.
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli ping | grep -qx PONG"]
+            periodSeconds: 5
+            timeoutSeconds: 2
 
           # Requests influence scheduling and resource allocation.
           # CPU limits can cause throttling, while exceeding memory limits
@@ -149,7 +172,6 @@ apiVersion: v1
 kind: Service
 metadata:
   name: redis-service
-  namespace: prompt2app-dev-namespace
 spec:
   type: ClusterIP
   selector:

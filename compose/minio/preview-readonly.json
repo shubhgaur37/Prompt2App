@@ -1,0 +1,17 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ListProjectsAndListenForChanges",
+      "Effect": "Allow",
+      "Action": ["s3:GetBucketLocation", "s3:ListBucket", "s3:ListenBucketNotification"],
+      "Resource": ["arn:aws:s3:::projects"]
+    },
+    {
+      "Sid": "DownloadProjectFiles",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject"],
+      "Resource": ["arn:aws:s3:::projects/*"]
+    }
+  ]
+}

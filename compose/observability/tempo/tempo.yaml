@@ -1,0 +1,43 @@
+server:
+  # HTTP API used by Grafana to query stored traces.
+  http_listen_port: 3200
+
+distributor:
+  # Receive incoming traces using OpenTelemetry Protocol (OTLP).
+  receivers:
+    otlp:
+      protocols:
+
+        # Receive traces over gRPC.
+        grpc:
+          endpoint: 0.0.0.0:4317
+
+        # Receive traces over HTTP.
+        http:
+          endpoint: 0.0.0.0:4318
+
+ingester:
+  # Complete trace storage blocks after a maximum duration.
+  max_block_duration: 5m
+
+compactor:
+  compaction:
+    # Retain stored traces for 14 days.
+    block_retention: 336h
+
+storage:
+  trace:
+    # Use local filesystem storage for development.
+    backend: local
+
+    # Write-ahead log for incoming trace data.
+    wal:
+      path: /var/tempo/wal
+
+    # Persistent storage for completed trace blocks.
+    local:
+      path: /var/tempo/blocks
+
+# Disable anonymous usage reporting.
+usage_report:
+  reporting_enabled: false

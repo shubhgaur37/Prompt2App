@@ -2,7 +2,6 @@ apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: preview-pool
-  namespace: prompt2app-dev-namespace
 
 spec:
   # Warm pool architecture instead of on-demand Pod creation.
@@ -37,6 +36,9 @@ spec:
         status: idle
 
     spec:
+      # Preview containers use MinIO and Node.js, so they do not need Kubernetes API credentials.
+      automountServiceAccountToken: false
+
       # Runner and syncer reside in the same Pod because they share the
       # project workspace and lifecycle. Each Pod serves one project.
       containers:
@@ -191,11 +193,14 @@ spec:
           # port specified here (9000) remains unchanged during the connection.
           # Docker's port mapping determines which external container receives it.
           #
-          # Hardcoded root credentials are used only for local development.
-          # Production should use Kubernetes Secrets and restricted credentials.
+          # Only the syncer receives the dedicated MinIO reader credentials.
+          # MinIO checks the account policy on every request and rejects writes/deletes.
           env:
             - name: MC_HOST_minio
-              value: "http://minioadmin:minioadmin@minio-service:9000"
+              valueFrom:
+                secretKeyRef:
+                  name: preview-minio-reader
+                  key: MC_HOST_minio
 
           resources:
             requests:

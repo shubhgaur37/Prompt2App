@@ -1,0 +1,103 @@
+// Application logs and traces only. Prometheus scrapes Spring Boot directly,
+// so Alloy does not need a second metrics collection pipeline.
+
+// Logs from Alloy itself help us diagnose collection and forwarding failures.
+// These are separate from the Spring Boot logs collected below.
+logging {
+	level  = "info"
+	format = "logfmt"
+}
+
+// Discover the local Logback file and the Kind backend's forwarded stdout
+// through the read-only /logs mount. Both use the same Logback formatting.
+// Check periodically so Alloy can start before the application creates the file.
+local.file_match "backend" {
+	sync_period = "10s"
+
+	path_targets = [
+		{
+			__path__ = "/logs/prompt2app.log",
+			// Stable labels make application logs easy to select in Grafana.
+			// Trace IDs and other per-request values stay in the log content.
+			service     = "prompt2app-backend",
+			environment = "development",
+		},
+		{
+			__path__    = "/logs/prompt2app-kind.log",
+			service     = "prompt2app-backend",
+			environment = "development",
+		},
+	]
+}
+
+// Tail the discovered file and send each new log entry to the timestamp processor.
+// Alloy stores its reading position in the persistent alloy_data volume so it
+// can resume after a restart without reading the entire file again.
+loki.source.file "backend" {
+	targets    = local.file_match.backend.targets
+	forward_to = [loki.process.backend.receiver]
+}
+
+// Keep the time when Logback wrote the event, so short Tempo spans correlate with
+// their logs even when Alloy reads the file several seconds later.
+loki.process "backend" {
+	forward_to = [loki.write.default.receiver]
+
+	stage.regex {
+		expression = "^(?P<logged_at>[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}(?:Z|[+-][0-9]{2}:[0-9]{2})?)"
+	}
+
+	stage.timestamp {
+		source            = "logged_at"
+		format            = "2006-01-02 15:04:05.000Z07:00"
+		fallback_formats  = ["2006-01-02 15:04:05.000"]
+		location          = sys.env("LOG_TIMEZONE")
+		action_on_failure = "skip"
+	}
+}
+
+// Loki stores application logs and makes them queryable by service and environment.
+// The writer uses the internal Docker network to reach the Loki push endpoint.
+loki.write "default" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}
+
+// Receive spans exported by the application over OTLP. gRPC and HTTP are
+// alternative transport protocols. Only traces enter this pipeline; application
+// logs come from Logback and metrics come from the Actuator scrape endpoint.
+otelcol.receiver.otlp "default" {
+	grpc {
+		endpoint = "0.0.0.0:4317"
+	}
+
+	http {
+		endpoint = "0.0.0.0:4318"
+	}
+
+	output {
+		traces = [otelcol.processor.batch.default.input]
+	}
+}
+
+// Group spans before exporting them to reduce the number of network requests.
+// The trace and span identifiers remain available for correlation with logs.
+otelcol.processor.batch "default" {
+	output {
+		traces = [otelcol.exporter.otlp.tempo.input]
+	}
+}
+
+// Forward batched application traces to Tempo over the shared Docker network.
+// Tempo stores them so Grafana can inspect individual request and model spans.
+otelcol.exporter.otlp "tempo" {
+	client {
+		endpoint = "tempo:4317"
+
+		// The local Docker services use plaintext OTLP; TLS is a deployment concern.
+		tls {
+			insecure = true
+		}
+	}
+}

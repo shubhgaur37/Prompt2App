@@ -1,0 +1,59 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: preview-network-policy
+spec:
+  # Applies to both idle and assigned preview pods.
+  podSelector:
+    matchLabels:
+      app: preview
+  policyTypes:
+    - Ingress
+    - Egress
+
+  # Only the reverse proxy can send application traffic directly to Vite.
+  # The backend runs commands through the Kubernetes API using exec.
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: reverse-proxy
+      ports:
+        - protocol: TCP
+          port: 5173
+
+  egress:
+    # DNS is needed to resolve MinIO and public npm registry hostnames.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+
+    # Allow public web traffic for pnpm and npm downloads while excluding
+    # private networks, including Kind's pod and service address ranges.
+    # NetworkPolicy controls IPs and ports. MinIO IAM controls read/write operations.
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except:
+              - 10.0.0.0/8
+              - 172.16.0.0/12
+              - 192.168.0.0/16
+              - 127.0.0.0/8
+              - 169.254.0.0/16
+      ports:
+        - protocol: TCP
+          port: 80
+        - protocol: TCP
+          port: 443
+
+    # The separate preview-minio-egress policy is created by the setup script
+    # using the actual Docker Desktop host IP. Policies combine their allow rules.

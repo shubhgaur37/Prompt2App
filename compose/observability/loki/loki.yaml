@@ -1,0 +1,57 @@
+# Disable multi-tenant authentication for local development.
+auth_enabled: false
+
+server:
+  # HTTP port for log ingestion and querying.
+  http_listen_port: 3100
+
+common:
+  # Base directory for Loki's local storage.
+  path_prefix: /loki
+
+  storage:
+    filesystem:
+      # Store compressed log chunks on the local filesystem.
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+
+  # Run Loki as a single instance without replication.
+  replication_factor: 1
+
+  ring:
+    instance_addr: 127.0.0.1
+    kvstore:
+      store: inmemory
+
+schema_config:
+  configs:
+    - from: "2024-01-01"
+
+      # Use the time-series database index format.
+      store: tsdb
+
+      # Store log data on the local filesystem.
+      object_store: filesystem
+
+      schema: v13
+
+      index:
+        prefix: index_
+        period: 24h
+
+limits_config:
+  # Allow additional metadata to be associated with log entries.
+  allow_structured_metadata: true
+
+  # Retain application logs for seven days.
+  retention_period: 168h
+
+compactor:
+  # Manage index compaction and expired log data.
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+
+# Disable anonymous usage reporting.
+analytics:
+  reporting_enabled: false
