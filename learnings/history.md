@@ -1,6 +1,6 @@
 # Prompt2App commit ledger
 
-[Return to the learning guide](README.md) · 161 commits through `c240dad` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous. Frontend changes outside this repository are described separately in the guide.
+[Return to the learning guide](README.md) · 165 commits through `b9df71f` in Git traversal order. Dates are author dates. Subjects are preserved as written, including shorthand and typos. The guide describes the code changes where a subject is ambiguous. Frontend changes outside this repository are described separately in the guide.
 
 To inspect one change locally, run `git show --stat 4f34b79` or `git show 4f34b79 -- src/main/java`.
 
@@ -281,5 +281,9 @@ These commits cover [file tools](README.md#phase-8), [repair event types](README
 | 159 | `7184295` | 2026-12-29 | feat(ai): add build error context and diagnostic tags |
 | 160 | `8c22411` | 2026-12-29 | feat(ai): automatically build and repair generated applications |
 | 161 | `c240dad` | 2026-12-29 | test: verify frontend CORS requests |
+| 162 | `e8242a9` | 2026-12-29 | docs: update learnings on preview and automatic repair |
+| 163 | `0a1e518` | 2026-12-29 | refactor(ai): clarify generation and repair flow |
+| 164 | `b98cb57` | 2026-12-29 | docs: explain preview domain constructor injection |
+| 165 | `b9df71f` | 2026-12-29 | docs: explain generation and repair lifecycle |
 
 The frontend's multiple-error alert, single history refresh, automatic preview and live Thought timing are documented in the guide. The frontend project lives outside this Git repository.

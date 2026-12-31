@@ -2,7 +2,7 @@
 
 How a Spring Boot project API grew into a service that creates React projects, reads their source files and streams edits back to the user.
 
-**Snapshot** · 156 commits through `e3c6393` · 13 March – 27 December 2026, by Git author date. Uncommitted follow-up changes are described in their relevant phases.
+**Snapshot** · 165 commits through `b9df71f` · 13 March – 29 December 2026, by Git author date. Follow-up testing and observability changes from 30 December are included in the later phases.
 The [commit ledger](history.md) lists the commits in order. Follow [one model request](#phase-11), [how we measure usage](#phase-16), and [how we deploy a preview safely](#phase-18).
 
 ## Reading map
@@ -31,9 +31,13 @@ The [commit ledger](history.md) lists the commits in order. Follow [one model re
 | [20 · Stream completion and preview](#phase-20) | Render streamed events live and confirm persistence before deployment | 147, frontend changes |
 | [21 · Runtime errors inside the preview](#phase-21) | Collect browser errors and send them together for repair | 149, 151, 153, frontend changes |
 | [22 · Updating dependencies in a running preview](#phase-22) | Detect package.json changes, install only when necessary and reload Vite | 148 |
-| [23 · Automatic build and repair](#phase-23) | Verify deployment and repair once before completing the stream | 158–160 |
+| [23 · Automatic build and repair](#phase-23) | Verify deployment and repair once before completing the stream | 158–160, 162–165 |
+| [24 · Preview inactivity and pod reaping](#phase-24) | Expire unused previews, clean up pods safely and notify the frontend | Follow-up changes |
+| [25 · Testing and fixing critical flows](#phase-25) | Verify real user flows and close the three UI findings | Follow-up changes |
+| [26 · Application observability](#phase-26) | Collect application metrics, logs and traces using the existing stack | Follow-up changes |
+| [27 · Reproducible local setup](#phase-27) | Build local images and automate the Compose and Kind startup | Follow-up changes |
 
-For debugging, jump to [the HTTP 200 incident](#why-postman-showed-http-200-while-spring-security-logged-access-denied), [the repeated read](#why-the-same-file-was-read-again) or [the end-to-end exercise](#end-to-end-exercise).
+For debugging, jump to [the HTTP 200 incident](#why-postman-showed-http-200-while-spring-security-logged-access-denied), [the repeated read](#why-the-same-file-was-read-again) or [the end-to-end exercise](#end-to-end-exercise). The [testing plan](testing-plan.md) is the repeatable checklist. The [live testing report](live-testing-results.md) records actual results and screenshots.
 
 ## One project through the system
 
@@ -46,6 +50,7 @@ sequenceDiagram
     participant D as PostgreSQL
     participant S as MinIO
     participant M as Model
+    participant K as Preview pod
     U->>A: Create project
     A->>D: Check quota and save project plus owner
     loop Each starter file
@@ -66,11 +71,20 @@ sequenceDiagram
     A-->>U: SSE chunks
     Note over A,U: Model finishes; SSE stays open during persistence
     A->>S: Worker uploads generated content
-    A->>D: Worker saves metadata and editor
-    A-->>U: SSE completes after the save
+    A->>D: Save file metadata and chat events
+    opt Generated file edits
+        A->>K: Sync, install if needed, check build
+        opt Repairable build failure
+            A->>M: Automatic repair (at most once)
+            A->>S: Save corrected files
+            A->>K: Build again
+        end
+        A-->>U: Preview URL or final build error
+    end
+    A-->>U: Complete SSE
     U->>A: Fetch chat history once
     A->>D: Load saved messages and events
-    A-->>U: Confirm saved turn and enable Preview
+    A-->>U: Confirm turn and load available preview
 ```
 
 ## Phase 1
@@ -143,7 +157,9 @@ flowchart TD
 
 **Demo.** Keep the same project ID and change the authenticated user from 7 to 8 in the membership example. Both can view files. Only the owner of these two users can start an edit. A caller cannot choose the acting user by changing the JSON body.
 
-Read the actual [ProjectRole permission sets](../src/main/java/com/Shubh/Projects/Prompt2App/enums/ProjectRole.java) before assuming what a role means. At this snapshot an editor can also delete a project. Only the owner has `MANAGE_MEMBERS`. Phase 7 adds an active-project requirement to the shared role lookup.
+Read the actual [ProjectRole permission sets](../src/main/java/com/Shubh/Projects/Prompt2App/enums/ProjectRole.java) before assuming what a role means. Initially editors could delete projects. The current permissions reserve `DELETE` and `MANAGE_MEMBERS` for owners. The dashboard and workspace use `canDelete()` to show the Delete action only to owners. Phase 7 adds an active-project requirement to the shared role lookup.
+
+The sharing dialog can invite another user as `OWNER`. Our backend already allows an owner to change another owner's role using `PATCH /api/projects/{projectId}/members/{memberId}` with a body such as `{"role":"VIEWER"}`. PATCH updates only the membership role. `DELETE` on the same member URL revokes access. Both operations block an owner from changing or removing themselves. Previously, the frontend displayed every owner as a static label. We now show role controls for other owners and protect the signed-in owner's own row. We verified inviting, downgrading and removing a co-owner in Brave.
 
 ## Phase 4
 
@@ -246,11 +262,17 @@ The MinIO SDK (`4c1e3ef`) and client (`c44c963`) enabled the first upload path i
 | Where is the content? | MinIO bucket `projects`, key `101/src/App.tsx` |
 | Why is the console preview unavailable? | Check support for the extension and MIME type, then verify downloaded bytes |
 
-**A byte-count demo.** In Java, `"é".length()` is 1 while `"é".getBytes(StandardCharsets.UTF_8).length` is 2. The upload passes the byte length to MinIO. A local extension mapping helps when the JDK cannot identify a source type. The returned MIME type describes the content and does not guarantee a console preview. The current read method decodes UTF-8 text. Binary images would need a separate byte-oriented path.
+**A byte-count demo.** In Java, `"é".length()` is 1 while `"é".getBytes(StandardCharsets.UTF_8).length` is 2. The upload passes the byte length to MinIO. A local extension mapping helps when the JDK cannot identify a source type. The returned MIME type describes the content and does not guarantee a console preview. The individual file-content API decodes UTF-8 text for the code editor. The ZIP download has its own byte-oriented path.
+
+### How can users download the entire codebase?
+
+The editor has a Download button which calls `GET /api/projects/{projectId}/download` with the same JWT used for reading individual files. `@PreAuthorize` checks view permission, so members with access to the source can download it. The ZIP contains the files tracked in PostgreSQL for the active project. For each file, the backend reads its original bytes directly from MinIO and places them under the stored relative path in a `ZipOutputStream`. For example, `3/src/App.tsx` becomes `src/App.tsx` inside `project-3.zip`. Raw bytes preserve binary assets as well as text. We reject archive paths that could escape the project directory when extracted.
+
+The ZIP is completed in memory before the response is returned, so a failed file read cannot produce a successful response containing an incomplete archive. The browser receives `application/zip`, creates a temporary object URL from the Blob, starts the download and releases the object URL afterward. We export saved project files from storage, including the manifest, so installing dependencies locally only requires the normal project setup. The pod's installed `node_modules` and build caches are outside this archive. The button is disabled during a chat generation or another download. Large archives may need streamed or disk-backed ZIP creation later.
 
 **Two async problems had different fixes.** The JWT filter override in `6560d07` covers servlet redispatch. The scheduled file worker has no guarantee of the same thread-local principal. After experiments with `AuditorAware`, `9ff8743` removed that configuration. Generation captures the authenticated user ID before streaming and passes it to the worker. [ProjectFileServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/ProjectFileServiceImpl.java) sets the creator only on insert and sets the editor and update time on every write. Overwriting the same MinIO key can leave all other database fields unchanged, so Hibernate might have no update to timestamp.
 
-**Local infrastructure.** The original AIStor container reported a missing license and denied S3 operations. `9acb21f` changed the image. The current [Compose file](../compose.yaml) uses named volumes for PostgreSQL and MinIO. A previous `./minio.license:/minio.license:ro` example was a read-only host bind mount. Its source had to exist relative to the Compose project base. With multiple files, `-f` selects the files and `--project-directory` can override the base. Use `docker compose config --services` to check service names without printing resolved secrets.
+**Local infrastructure.** The original AIStor container reported a missing license and denied S3 operations. `9acb21f` changed the image. The current [Compose file](../compose/compose.yaml) uses named volumes for PostgreSQL and MinIO. A previous `./minio.license:/minio.license:ro` example was a read-only host bind mount. Its source had to exist relative to the Compose project base. With multiple files, `-f` selects the files and `--project-directory` can override the base. Use `docker compose -f compose/compose.yaml config --services` to check service names without printing resolved secrets.
 
 ## Phase 7
 
@@ -971,7 +993,7 @@ Each lookup issued one joined history query. The test bypassed HTTP and method s
 
 **Issue solved in phase 16.** At `786d536`, the chat controller, service and mapper imported Spring AI's `ChatResponse`. The generated mapper returned a model response without copying the chat message fields. We corrected the imports in `791438d` to use our own [ChatResponse record](../src/main/java/com/Shubh/Projects/Prompt2App/dto/chat/ChatResponse.java). If the SQL returns the right rows but the response lacks content, inspect the generated mapper before changing the query.
 
-For an end-to-end check, use two authorized accounts with different prompts in one project. Verify that each sees only its own messages, that USER entries survive with empty event lists, and that assistant events arrive in order. Also check that a nonmember is denied before history retrieval. These endpoint checks remain pending.
+The live follow-up confirmed separate chat histories for an owner and editor in the same project, ordered assistant events, and HTTP 403 when the removed editor requested chat history. The repository test above covers USER rows with empty events. See [phase 25](#phase-25).
 
 ## Phase 14
 
@@ -1081,7 +1103,7 @@ The two streams can use the same thread at different times. One stream can also 
 
 ### Why replace the generation ID with tracing?
 
-We first generated a UUID and passed it through the advisor context, tool constructor and save worker just to search the logs. With [Micrometer Tracing and Brave](../pom.xml), Spring Boot includes the current trace and span IDs in the logs automatically. We removed the UUID plumbing. The local setup needs no external tracing server.
+We first generated a UUID and passed it through the advisor context, tool constructor and save worker just to search the logs. At this stage, Micrometer Tracing used Brave to give Spring Boot trace and span IDs automatically. We removed that UUID plumbing. Log correlation worked locally before we had a trace storage server. [Phase 26](#phase-26) explains the later switch to OpenTelemetry for exporting traces.
 
 | Identifier | Question it answers |
 | --- | --- |
@@ -1295,7 +1317,7 @@ WHERE generation_id = '00000000-0000-0000-0000-000000000000'
 ORDER BY invocation_order;
 ```
 
-For a Grafana experiment we can use PostgreSQL as a data source and compare prompt tokens, cache ratios, call counts and build success rates. TTFT and deployment stage durations are currently in logs. Persistent generation duration, tool-read counts, build outcomes and dashboards still need to be added. A cache-read ratio from OpenAI measures reported prompt reuse. Direct GPU memory and KV-cache eviction experiments would require a controllable inference server such as vLLM.
+At this stage, TTFT and deployment stage durations were in logs. [Phase 26](#phase-26) covers the later deployment observations, dashboards and custom generation metrics. Direct GPU memory and KV-cache eviction experiments would require a controllable inference server such as vLLM.
 
 ### Debugging the next streaming failure
 
@@ -1369,6 +1391,8 @@ Our [preview-pods.yml](../k8s/dev/preview-pods.yml) Deployment asks Kubernetes f
 
 When the user clicks Preview, Spring Boot claims an already initialized pod. Changing the `status` label to `busy` removes that pod from the idle selector. The ReplicaSet can create another idle pod to maintain the pool. This saves the user from waiting for the initial container creation and pnpm installation. The project's own dependency installation and build still need to run.
 
+The replica count of two describes idle capacity. With one assigned preview, we expect two idle pods and one busy pod (three total). With two assigned previews, we expect four. Check the `status` and `project-id` labels to see which pods are assigned. The Redis and reverse proxy pods belong to separate Deployments.
+
 ### How do MinIO, Redis and the reverse proxy communicate?
 
 MinIO runs outside the Kubernetes cluster in Docker. An `ExternalName` service creates the DNS alias `minio-service` for `host.docker.internal`. The MinIO CLI connects on port 9000. The service just resolves a hostname; Docker's port mapping makes the external container reachable.
@@ -1379,7 +1403,7 @@ After the preview is ready, Spring Boot writes a routing entry to Redis.
 route:project-3.app.domain.com = 10.244.0.7:5173
 ```
 
-The Node.js [reverse proxy](../proxy/index.js) reads the `Host` header to identify the project, looks up the hostname in Redis, forwards the request to Vite and sends its response back to the browser. It also forwards WebSocket upgrades, which Vite uses for hot module replacement (HMR).
+The Node.js [reverse proxy](../proxy/index.js) reads the `Host` header to identify the project, looks up the hostname in Redis, forwards the request to Vite and sends its response back to the browser. The frontend uses the project hostname in its iframe URL. The pod IP is an internal address used by the proxy to forward requests. It also forwards WebSocket upgrades, which Vite uses for hot module replacement (HMR). The [preview status API in phase 24](#how-does-the-frontend-know-that-a-preview-has-expired) is a separate request used to check availability.
 
 ```mermaid
 sequenceDiagram
@@ -1422,6 +1446,74 @@ The actual pod IP is assigned by Kubernetes. Both the syncer and runner can reac
 | `--host 0.0.0.0` | Works | Works |
 
 `0.0.0.0` is a wildcard binding address. It asks Linux to accept connections on that port through every local IPv4 interface. It works with addresses assigned to the pod, and the reverse proxy still connects to the real pod IP. The table describes binding behavior and assumes networking rules permit the connection. See [Vite's host configuration](https://vite.dev/config/server-options#server-host).
+
+### Restricting preview pod traffic and MinIO access
+
+The [NetworkPolicy](../k8s/dev/preview-network-policy.yml) selects every pod with `app: preview`, including the idle warm pool. Ingress means incoming connections to those pods. Egress means connections initiated by those pods. Once we declare both policy types, Kubernetes allows traffic matching the specified rules and blocks other ordinary pod traffic. Replies to an allowed connection can still flow back. A second policy can add allow rules for the same pods.
+
+Only the reverse proxy can initiate application traffic to Vite on TCP port 5173. Spring Boot still executes commands through the Kubernetes API, and Vite health probes still run inside the preview pod. NetworkPolicy enforcement requires a supported network plugin. Kind's current default networking plugin supports it. On GKE, the cluster also needs network policy enforcement enabled.
+
+#### How do CIDR ranges work?
+
+An IPv4 address contains 32 bits, usually written as four numbers separated by dots. CIDR (Classless Inter-Domain Routing) adds a slash followed by the number of fixed bits at the start of the address. The remaining bits can vary. We use it in `ipBlock` to identify an individual IP or a range of IPs.
+
+| CIDR | Meaning in our policy |
+| --- | --- |
+| `0.0.0.0/0` | All IPv4 addresses |
+| `10.0.0.0/8` | All addresses starting with `10`, including Kind's pod and service networks |
+| `172.16.0.0/12` | Private addresses from `172.16.0.0` to `172.31.255.255` |
+| `192.168.0.0/16` | Private addresses starting with `192.168` |
+| `127.0.0.0/8` | Loopback address range |
+| `169.254.0.0/16` | Link-local addresses, used for communication on a local network link |
+| `192.168.65.254/32` | One exact IPv4 address, an example of a Docker host address |
+
+We allow TCP ports 80 and 443 for public HTTP/HTTPS traffic, using `0.0.0.0/0` with the private and local ranges in `except`. This allows npm and pnpm to download packages while blocking ordinary connections to internal pod and service addresses. The `/0` here describes an IP address range, while Vite's `--host 0.0.0.0` determines which local interfaces its server listens on.
+
+#### What is kube-dns and why must we allow it?
+
+DNS translates names into IP addresses. A pod normally sends DNS requests to the `kube-dns` Service in the `kube-system` namespace. CoreDNS pods behind that Service answer Kubernetes service names and forward other queries when required. The pods have the label `k8s-app: kube-dns`. Our egress rule requires both the namespace and pod labels to match, so we allow connections to those DNS pods on port 53 only. DNS commonly uses UDP, with TCP available for responses that need it.
+
+```mermaid
+flowchart TD
+    P[Preview syncer] -->|DNS request on port 53| S[kube-dns Service]
+    S --> D[CoreDNS pod]
+    D -->|ExternalName lookup| M[minio-service resolves to host.docker.internal]
+    M -->|Return actual host IP| P
+    P -->|TCP port 9000| H[MinIO on Docker host]
+```
+
+The `minio-service` ExternalName gives the syncer a stable name for MinIO. Its DNS answer eventually contains the Docker host IP. A NetworkPolicy uses IP addresses and pod labels rather than DNS names. The setup script resolves `host.docker.internal` from the Kind node and adds a second egress policy with that IP as a `/32` on TCP port 9000. This keeps the MinIO exception specific to one destination, even though the host's address may differ on another machine.
+
+The DNS rule and the MinIO exception also matter during initial sync and file watching. Both containers share the same pod network, so the same NetworkPolicy applies to the runner and the syncer.
+
+#### How do we make MinIO read-only?
+
+NetworkPolicy checks IP addresses and ports. It cannot identify read, write or delete operations inside an HTTP request. MinIO enforces those permissions itself. Since MinIO implements the S3 API, it understands the S3-compatible IAM [JSON policy](../compose/minio/preview-readonly.json). The bucket resource `arn:aws:s3:::projects` and the object resource `arn:aws:s3:::projects/*` refer to different levels of access.
+
+| Permission | Why the syncer needs it |
+| --- | --- |
+| `s3:GetBucketLocation` | Find the bucket's region |
+| `s3:ListBucket` | Discover project files before mirroring |
+| `s3:ListenBucketNotification` | Receive file-change notifications for `mc mirror --watch` |
+| `s3:GetObject` | Download a file from the projects bucket |
+
+MinIO denies operations that the account has no permission for, including `PutObject` and `DeleteObject`. Spring Boot uses separate credentials to save generated files. The syncer receives only its restricted credentials through a Kubernetes Secret. This account can read the projects bucket, so isolating reads to each individual project would require per-project credentials or a separate file service. The preview pod also disables automatic mounting of a Kubernetes API token because it does not need API access.
+
+Run `scripts/setup-preview-access.sh` after starting Kind. On the first run it generates a private MinIO root password and a separate preview password in the Git-ignored `compose/minio.env` file. Compose and Spring Boot use this file, and a one-off MinIO client container provisions the restricted account. The script creates its Secret, applies the network policies and updates the idle pool. Existing assigned pods need to be recreated to receive the new credentials.
+
+We verified the MinIO policy against a disposable MinIO instance. A read-only syncer downloaded an object and received an updated version through `mc mirror --watch`. Its attempted upload and deletion were rejected, and the original object remained intact.
+
+We also tested the network rules in a temporary Kind cluster while the main cluster was stopped.
+
+| Connection | Result |
+| --- | --- |
+| Reverse proxy to preview on port 5173 | HTTP 200 before and after applying the policy |
+| Preview A to Preview B on port 5173 | HTTP 200 before policy, timed out afterward |
+| Preview to Redis on port 6379 | Timed out |
+| Preview DNS resolution and health probe inside the same pod | Worked |
+| Preview to a disposable host listener on port 9000 | Timed out until the exact host IP was allowed, then returned HTTP 200 |
+
+Repeat these checks after applying the setup script to the main cluster, then test a normal deployment, file update and dependency installation. The temporary cluster and test storage were removed after testing.
 
 ### Linux commands used by our preview service
 
@@ -1637,6 +1729,8 @@ sequenceDiagram
 
 Kubernetes supplies `resourceVersion` for each resource. Its purpose here is similar to optimistic locking with Hibernate's `@Version`. We build a pod update from the candidate we listed, then pass its original version to `lockResourceVersion(...).update()`. Kubernetes can reject a stale update. On 409 (conflict) or 404 (pod disappeared), we try another candidate from the list. If there are no suitable ready candidates, we return 503. See [Kubernetes API resource updates](https://kubernetes.io/docs/reference/using-api/api-concepts/#updates-to-existing-resources).
 
+The version changes when Kubernetes saves a change to the pod object. Examples include assigning `project-id=3`, changing `status` from `idle` to `busy`, updating annotations or container status, and marking the pod for deletion. Reading the pod, editing files inside the container or renewing its Redis route does not directly change its `resourceVersion`. Kubernetes generates the value and we pass it back unchanged.
+
 #### What is `.withOwnerReferences(owners)` doing?
 
 Kubernetes ownership metadata describes the resource responsible for managing a child's lifecycle. An idle pod has a controller owner referencing its ReplicaSet.
@@ -1659,7 +1753,7 @@ flowchart LR
     S[Spring Boot DeploymentService] -->|Manages preview lifecycle| C
 ```
 
-The assigned pod now has labels outside the ReplicaSet's idle selector. Spring Boot takes responsibility for the detached pod. This also means we need a future cleanup policy for long-unused previews. Changing a Redis route's TTL does not automatically delete a Kubernetes pod.
+The assigned pod now has labels outside the ReplicaSet's idle selector. Spring Boot takes responsibility for the detached pod. This created the need for the reaper in [phase 24](#phase-24). Redis route expiry alone does not delete a Kubernetes pod.
 
 ### Why was waiting for WebSocket closure insufficient?
 
@@ -1734,11 +1828,33 @@ Kubernetes uses pod phases to summarize the lifecycle.
 | --- | --- |
 | Pending | Waiting for scheduling or container setup |
 | Running | Containers have been created, with at least one running, starting or restarting |
-| Succeeded | All containers terminated successfully |
-| Failed | All containers terminated, with at least one failure |
+| Succeeded | All containers finished successfully and will stay stopped |
+| Failed | All containers terminated, at least one unsuccessfully, with no further restart |
 | Unknown | Kubernetes cannot determine the phase |
 
-Our idle runner can be Running or Ready while it executes `sleep infinity`. Its manifest readiness probe checks pnpm availability. The Java service additionally checks whether Vite is responding over HTTP. See [Kubernetes pod lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-phase).
+Kubernetes also tracks the state of each individual container. `Waiting` means the container is preparing to start, `Running` means its main process is executing, and `Terminated` means it has exited. Kubernetes manages these states separately from the overall pod phase. `Terminating` in the kubectl output indicates that pod deletion has begun. It is different from the pod's lifecycle phase. See [Kubernetes pod lifecycle](https://kubernetes.io/docs/concepts/workloads/pods/pod-lifecycle/#pod-phase).
+
+In our warm pool, the main shell runs `npm install -g pnpm@10 && sleep infinity`. After pnpm is installed, `sleep infinity` keeps the container alive while it waits for assignment. Without a long-running main process, the shell would exit after the installation and Kubernetes would restart the container under the Deployment's default restart policy. Spring Boot uses Kubernetes exec to start Vite as an additional background process after assigning a project. Consider what happens if Vite crashes:
+
+```text
+Pod (phase: Running, status label: busy)
+  Runner container (state: Running)
+    Main shell/sleep infinity   running
+    Vite process               crashed
+  Syncer container (state: Running)
+    Main shell/sleep infinity   running
+```
+
+Vite's exit or a failed TypeScript command does not automatically stop the main process or put the entire pod into the Failed phase. We need to interpret four different indicators.
+
+| Indicator | What it tells us |
+| --- | --- |
+| Kubernetes pod phase | Overall lifecycle of the pod |
+| Kubernetes container state | Whether an individual container's main process is waiting, running or terminated |
+| Our `status=idle` or `status=busy` label | Whether the pod is waiting in the warm pool or assigned to a project |
+| Vite HTTP check (`isViteRunning()`) | Whether the dev server responds successfully |
+
+The Kubernetes Ready condition in our manifest only checks pnpm availability, so an idle pod can be Running and Ready without Vite. The Java service checks Vite separately before making the preview available. We use the busy label to select assigned pods for cleanup, as explained in [phase 24](#phase-24).
 
 `findActivePod(3L)` asks the Kubernetes API for pods in our namespace with `app=preview`, `project-id=3` and `status=busy`. The label filters must all match. The service also skips pods with a `deletionTimestamp` because a requested deletion can take time. The first matching pod is returned, or `null` if there is none. A busy label only tells us the pod was assigned to a project. The actual readiness check below determines whether to reuse it or replace it. When claiming a new pod, we additionally skip any idle candidates whose Kubernetes readiness probe has not yet passed.
 
@@ -1798,13 +1914,13 @@ sequenceDiagram
 
 Build diagnostics will help the repair agent locate affected files using the existing `Read_Files` tool. Runtime JavaScript errors happen in the browser, so pod logs alone cannot capture all of them. A future Playwright verifier can capture page errors, console errors and failed network requests; the actual browser preview can also report errors to the frontend. The user would choose when to fix runtime errors, while compile-time failures would trigger a bounded automatic repair before the preview is returned.
 
-For the research prototype, we want to measure total model tokens across generation and repair, first text latency, command durations, build success, number of repairs and eventual functional success. We should preserve the ID across repair attempts, persist the generation's association with its assistant message, and validate the project and file version before starting a repair. These parts and Grafana dashboards remain pending.
+The original plan changed in [phase 23](#phase-23): automatic repair now occurs during generation, preserves the generation ID and appends events to the same assistant message. A user-triggered runtime repair starts a new generation. Per-call usage and latency logging are implemented. File-version coordination, aggregate dashboards and repeatable quality benchmarks remain research work.
 
 ### What have we verified so far?
 
 The code compiles. Nine targeted tests covering telemetry, usage aggregation and deployment passed. The deployment tests use mocked Redis and Kubernetes clients. One test checks that a second deployment request is rejected at the project lock. Another simulates a conflicting pod claim, a successful claim of a different pod and a failed build. It verifies that the build's stderr reaches the exception, Vite is not started, no route is registered, the new pod is cleaned up and the lock is released. We ran these tests with the Mockito agent explicitly loaded because the execution environment blocked its dynamic self-attachment.
 
-At this stage, the deployment checks were verified with mocked clients. Later live preview tests are recorded in [phases 21](#phase-21) and [22](#phase-22). Actual concurrent load tests remain pending. To inspect a live development pod after a preview request, the following read-only commands can help (substitute the real pod name).
+These were mocked deployment tests. Later live browser tests also confirmed HTTP 409 contention, pod reuse, expiry and crash recovery. See [phase 25](#phase-25). A sustained concurrency benchmark remains pending. To inspect a live development pod after a preview request, the following read-only commands can help (substitute the real pod name).
 
 ```bash
 kubectl get pods -n prompt2app-dev-namespace -l app=preview --show-labels
@@ -1965,13 +2081,13 @@ An absolute backend URL bypasses the Vite proxy. A relative URL alone only tells
 
 The proxy gives us a single browser-facing address, keeps backend addresses out of the frontend's API URLs and lets us route `/api` paths independently of the UI. In production, we can use a reverse proxy or gateway to achieve the same routing. Vite's development proxy is available only while running the development server. It is not included in the production React build.
 
-**What we verified.** Three MVC tests passed. Preflights from ports 5173 and 5174 are allowed, an unlisted origin is rejected and an actual request to a protected endpoint still requires authentication. These tests use the real CORS and security configuration with mocked services. To test the frontend, start Spring Boot and Vite, then inspect Request URL, Host, Origin and the response headers in the browser Network tab. The frontend itself has not been tested as part of this CORS change.
+**What we verified.** Three MVC tests passed. Preflights from ports 5173 and 5174 are allowed, an unlisted origin is rejected and an actual request to a protected endpoint still requires authentication. These tests use the real CORS and security configuration with mocked services. To test the frontend, start Spring Boot and Vite, then inspect Request URL, Host, Origin and the response headers in the browser Network tab. The later live tests verified the actual frontend through its Vite proxy. The MVC tests cover direct cross-origin requests.
 
 ## Phase 20
 
 ### Why the SSE stream must wait for file persistence
 
-The frontend has a parser that displays messages, tool calls and file edits as the AI streams them. Once generation is finished, the user can click Preview to deploy the project. The deployment service reads the files from MinIO.
+At this stage, the frontend displayed streamed messages, tool calls and file edits, and the user clicked Preview after generation. The deployment service read the files from MinIO. [Phase 23](#phase-23) later included automatic deployment and repair in the same stream.
 
 Previously, we saved the generated files and chat messages using a background task inside `doOnComplete()`.
 
@@ -2028,7 +2144,7 @@ In `use-project-chat.ts`, the frontend used to enter a `saving` phase after SSE 
 
 That made sense when SSE could complete while the backend was still saving. Each poll repeated authentication, database reads, DTO mapping and network transfer of the history. It also delayed enabling Preview. Now `concatWith()` ensures the successful SSE stream only completes after file and chat persistence.
 
-The frontend enters a `refreshing` phase and calls `GET /api/projects/{projectId}/chat` once. It checks for a new saved USER and ASSISTANT message pair matching the submitted prompt. The check uses message IDs to distinguish the new turn from older identical prompts. It does not count generated files or compare the parser's output.
+The current stream finishes after saving and any required deployment or repair. The frontend enters a `refreshing` phase and calls `GET /api/projects/{projectId}/chat` once. It checks for a new saved USER and ASSISTANT message pair matching the submitted prompt. The check uses message IDs to distinguish the new turn from older identical prompts. It does not count generated files or compare the parser's output.
 
 ```mermaid
 sequenceDiagram
@@ -2043,6 +2159,7 @@ sequenceDiagram
     end
     A->>D: Save files and chat events
     D-->>A: Persistence finished
+    Note over A,U: File edits also trigger build and possible repair (phase 23)
     A-->>U: SSE completes
     U->>A: GET chat history (once)
     A->>D: Fetch saved messages and events
@@ -2051,6 +2168,8 @@ sequenceDiagram
 ```
 
 Generation failures, cancellation and missing saved turns return the editor to `idle` so the user can send another message. The deployment button stays disabled until another generation is successfully saved. An existing preview can still be viewed. This readiness flag is currently kept in the frontend session. Persistent generation status across reloads remains future work.
+
+Clicking Stop during model generation calls `AbortController.abort()` in the frontend and closes the streaming fetch. The server's outer Reactor publisher receives cancellation and logs it in `doOnCancel()`. The telemetry cleanup described in [phase 16](#phase-16) can still run for the cancelled model invocation. Once saving, building or repairing begins, the frontend disables Stop so these operations can finish. In a live cancellation check, we disconnected after the first model chunk and later found the previous chat history unchanged. This confirms that the cancelled prompt did not become a saved chat turn in that test.
 
 **Frontend verification.** All four chat interaction tests and 12 API contract tests passed, along with TypeScript checking. The interaction tests confirm that live text and file drafts render before a history fetch, that only one history refresh occurs, and that failed, cancelled or unconfirmed generations keep deployment disabled.
 
@@ -2156,7 +2275,7 @@ kubectl port-forward svc/reverse-proxy-service 8090:80 -n prompt2app-dev-namespa
 
 Run each in its own terminal. A stop or restart of the cluster or forwarding session may require opening them again. Check the full exception for the failing address before assuming a refused connection came from the Kubernetes API.
 
-**Verification.** Three proxy tests passed, including error-event formatting, allowed parent origins, HTML injection before application modules and asset forwarding. In the live editor, the whiteboard's `crypto.randomUUID()` exception appeared in the **Issues Detected** panel with the correct file. The subsequent multiple-error frontend change passed TypeScript checks, all 12 frontend contract tests and a simulated interaction checking error collection, duplicate counts, origin filtering, batch repair and dismissal. The scrollbar's CSS was generated successfully. The multiple-error layout has not yet been verified visually in a live browser, and automated application behavior checks remain pending.
+**Verification.** The proxy tests cover error-event formatting, allowed parent origins, HTML injection before application modules and asset forwarding. In the live editor, the whiteboard's `crypto.randomUUID()` exception appeared in the **Issues Detected** panel with the correct file. In a later Brave test, we clicked a synchronous error button twice and an unhandled Promise rejection button once. The UI showed two separate errors and counted the first as ×2. Clicking Fix issues sent the combined diagnostics in one new chat turn and the repaired preview appeared. We also saw the deployment-success toast temporarily cover the repair controls. The alert initially appears at the bottom-left inside the preview area. It can now be dragged by its header to uncover application controls. Its position stays within the preview as the panel or workspace changes size. The [live testing results](live-testing-results.md) include the overlap and follow-up verification.
 
 ## Phase 22
 
@@ -2170,10 +2289,12 @@ Commit `6321650` added dependency refresh to [AIGenerationServiceImpl](../src/ma
 
 ### How do we check if package.json changed?
 
-There are two checks, because the manifest stored in MinIO and the installed dependencies in an active pod have separate lifetimes.
+The original refresh flow used two checks because the saved manifest and installed dependencies have separate lifetimes. The first check below was removed from the chat flow when automatic deployment was added in phase 23.
 
 1. Before overwriting files, `hasPackageJsonChanged()` filters the parsed `FILE_EDIT` events for the root `package.json`. Both `package.json` and `/package.json` are accepted. `reduce((previous, current) -> current)` takes the last generated version if the AI emits more than one edit for that file. We compare its complete contents with the original content from `ProjectFileService.getFileContent()`. An identical manifest does not schedule a refresh. If the file is new, or the previous content could not be read, we let the runner check its own installed hash.
 2. After all files are saved, `refreshDependenciesIfActive()` checks the Redis route. A project without a route has no deployed preview that needs refreshing. The service acquires the same Redis lock as a manual deployment, rechecks the assigned Running pod and its IP, and performs an explicit MinIO sync. This matters because the background `mc mirror --watch` may not have copied the latest manifest and source yet.
+
+Today the chat flow goes through automatic deployment, which syncs files and compares the current manifest against the installed hash. The standalone `refreshDependenciesIfActive()` helper is still available, but generation no longer calls it.
 
 Inside the runner, we execute:
 
@@ -2228,11 +2349,11 @@ sequenceDiagram
     end
 ```
 
-The independent dependency worker uses `Mono.fromRunnable()`, `subscribeOn(Schedulers.boundedElastic())` and its own `subscribe()`. Kubernetes exec, Redis calls and waiting for dependency installation involve blocking operations, so the worker runs them away from the streaming thread. The chat response does not wait for this installation, so a slow dependency update does not unnecessarily extend SSE. The same per-project Redis lock serializes it with manual deployments. `Retry.fixedDelay(60, Duration.ofSeconds(10))` permits 60 retries after the initial attempt, with a ten-second delay. The filter allows only HTTP 409 lock conflicts. Build and installation failures are logged as terminal errors, and `onErrorComplete()` completes this separate publisher. The saved generation is retained.
+The original independent dependency worker used `Mono.fromRunnable()`, `subscribeOn(Schedulers.boundedElastic())` and its own `subscribe()`. Kubernetes exec, Redis calls and waiting for dependency installation involve blocking operations, so the worker runs them away from the streaming thread. In that earlier flow, the chat response did not wait for installation. The current flow waits for dependency installation and build verification before returning the preview. The same per-project Redis lock serializes it with manual deployments. `Retry.fixedDelay(60, Duration.ofSeconds(10))` permits 60 retries after the initial attempt, with a ten-second delay. The filter allows only HTTP 409 lock conflicts. Build and installation failures are logged as terminal errors, and `onErrorComplete()` completes this separate publisher. The saved generation is retained.
 
 ### How did we test it?
 
-The user tested the countdown application's active preview and confirmed the dependency-refresh flow worked. Fifteen targeted Java tests passed, including the cases where the preview is inactive, the installed manifest hash matches and the manifest changes. The changed-manifest test checks that pnpm runs, the new hash is recorded, the build is verified and the reload command follows. No live concurrency benchmark has been run yet.
+The user tested the countdown application's active preview and confirmed the dependency-refresh flow worked. Fifteen targeted Java tests passed, including the cases where the preview is inactive, the installed manifest hash matches and the manifest changes. The changed-manifest test checks that pnpm runs, the new hash is recorded, the build is verified and the reload command follows. Later live tests verified installing `dayjs` and a subsequent ordinary edit with the same installed hash and pod. A sustained concurrency benchmark remains pending. See [phase 25](#phase-25).
 
 ## Phase 23
 
@@ -2547,22 +2668,1112 @@ We retain `Flux<String>` and the same controller. The model still produces `<mes
 | `<preview>...</preview>` | Verified preview URL |
 | `<build-failed>...</build-failed>` | Terminal build or repair failure |
 
-The backend uses the same generic tag parser to create `BUILD_ERROR` and `REPAIR` chat events from these server-generated tags. When compiler output identifies a source file, the optional `filename` attribute becomes the event's `filePath`. Errors without an identifiable file omit the attribute. These backend events use zero model tokens. The frontend parses the same tags alongside the original model protocol. Stop is disabled while saving, building and repairing, and the editor loads the preview after confirming the saved turn. If the single allowed repair fails, we keep the files and chat history, return a final failure tag, and allow the user to continue editing or manually retry deployment. Unknown exit statuses and infrastructure problems also end the repair flow, since another model call may not resolve them. The MVC async request timeout is now 30 minutes to accommodate the build and repair stages.
+The backend uses the same generic tag parser to create `BUILD_ERROR` and `REPAIR` chat events from these server-generated tags. When compiler output identifies a source file, the optional `filename` attribute becomes the event's `filePath`. Errors without an identifiable file omit the attribute. These backend events use zero model tokens. The frontend parses the same tags alongside the original model protocol. The editor loads the preview after confirming the saved turn. If the single allowed repair fails, we keep the files and chat history, return a final failure tag, and allow the user to continue editing or manually retry deployment. Unknown exit statuses and infrastructure problems also end the repair flow, since another model call may not resolve them. The MVC async request timeout is now 30 minutes to accommodate the build and repair stages.
+
+The `<preview>` tag sends the URL to the frontend for that live request. The frontend caches it locally so it can reopen the preview. A preview's later expiry or manual deployment happens independently of the saved chat turn. See [phase 24](#why-publish-to-redis-streams) for the lifecycle events we store separately.
+
+The preview area displays stage-specific progress feedback using the actual frontend generation/build states. Thinking uses a brain icon, generating uses animated code lines, saving shows a save icon, building and repairing show a rotating progress ring, and finishing uses a spinning refresh icon. Success and failure have their own terminal icons. The text animation and indicators follow the stage changes received by the frontend. They respect the browser's reduced-motion preference.
 
 Every deployment attempt still takes the existing project Redis lock and releases it when that attempt ends. The lock does not span the model's repair interval in this prototype. A unified generation/deployment lock and repeated-error fingerprinting remain future work. The [optional PostgreSQL constraint migration](../src/main/resources/db/chat-event-repair-types.sql) is required on an older database if its event-type check excludes `BUILD_ERROR` and `REPAIR`. A fresh database already allows both.
+
+## Phase 24
+
+### When should a preview pod be deleted?
+
+Previously, a new deployment could clean up a failed or unavailable pod. If the user closed a working preview, its assigned pod could continue running until another deployment happened. The warm pool maintains its idle pods separately, so we only reap pods labelled `app=preview` and `status=busy`.
+
+We set an inactivity timeout when registering a preview route. We can use 15 minutes in normal operation and a shorter timeout for local testing. The current YAML defaults to 90 seconds. The timeout and the scheduled scan interval are independent and configurable in `application.yaml`.
+
+```yaml
+preview:
+  inactivity-timeout-seconds: ${PREVIEW_INACTIVITY_TIMEOUT_SECONDS:90}
+  reaper-interval-ms: ${PREVIEW_REAPER_INTERVAL_MS:60000}
+```
+
+The reaper runs every minute after the preceding scan finishes. For example, a route expiring at 10:16 AM can be cleaned up around 10:17 AM. Scanning only every 15 minutes could delay cleanup until 10:30 AM.
+
+### Redis keys used by the preview system
+
+For a test project with ID 3 and an inactivity timeout of 30 seconds:
+
+| Redis key | Example value | Expiry | Purpose |
+| --- | --- | --- | --- |
+| `preview:inactivity-timeout-seconds` | `30` | None | Shared timeout for all projects |
+| `route:project-3.localhost` | `10.244.0.7:5173` | 30 seconds, refreshed on interaction | Route to the assigned pod |
+| `lock:deploy:project:3` | Operation owner UUID | 10 minutes, renewed while working | Coordinate deployment and cleanup |
+| `lock:pod-reaper` | Scan owner UUID | 10 minutes, renewed while scanning | Allow one instance to scan the pool |
+| `stream:preview:events:3` | `PREVIEW_READY` and `PREVIEW_EXPIRED` events | 7 days after the latest event, maximum 100 entries | Notify the frontend of preview lifecycle changes |
+
+Each preview has an independent remaining route TTL, while all previews use the same shared timeout when renewing. We can inspect this directly in Redis with `GET preview:inactivity-timeout-seconds`, `TTL route:project-3.localhost` and `XREVRANGE stream:preview:events:3 + - COUNT 1`. `TTL` returns `-1` for a key without expiry and `-2` for a missing key.
+
+### How do we track actual usage?
+
+The preview reporter injected by the reverse proxy sends a `POST /__prompt2app/activity` request when the preview opens or the user clicks, types or focuses it. The editor also sends this request on clicks and keyboard activity while a preview is open. Each reporter limits requests to once per second and ignores synthetic events and hidden tabs.
+
+Redis automatically counts down the remaining TTL. Assume the configured timeout is 30 seconds and the user clicks at 12:00:00. At 12:00:10, the remaining TTL is 20 seconds. If the user clicks at 12:00:15, the proxy resets it to 30 seconds, so the key will expire at 12:00:45 if there is no further activity. The TTL itself tracks inactivity from the latest reported interaction. We do not need a separate timestamp or countdown in JavaScript.
+
+Polling and Vite's HMR WebSocket can continue running even when someone forgets to close a tab. If either renewed the TTL, the assigned pod could keep running indefinitely. We renew the route only when the activity endpoint is called.
+
+The backend writes the configured timeout to one shared Redis key, `preview:inactivity-timeout-seconds`, whenever it registers a preview. That key has no TTL. Each project's separate `route:project-3.localhost` key holds the pod address and expires using the configured timeout. For example, if the shared value is `30`, the initial route TTL is 30 seconds. The proxy reads the shared value and uses `GETEX` inside a Lua script to renew only the existing route. An expired route cannot be recreated by a late activity request. This removes the need for a per-project timeout key and its expiry buffer.
+
+The inactivity timeout is injected into the refresh-scoped `RedisConfig` bean. After updating the runtime YAML configuration, call `POST http://127.0.0.1:8081/actuator/refresh`. On the next successful preview deployment, the service reads the updated value and publishes it to Redis. Existing routes keep their remaining TTL until renewed or redeployed. The scheduled reaper interval and preview domain currently require a backend restart to change.
+
+### Why use Lua when renewing the route?
+
+`GETEX` alone can renew an existing Redis key atomically. It returns nothing if the key has expired, so an interaction cannot recreate a missing preview. We could use a separate `GET` to read the shared timeout, then call `GETEX` with that value. Lua combines these operations into one atomic script so another client cannot change the configured timeout between those two commands.
+
+```mermaid
+sequenceDiagram
+    participant P as Reverse proxy
+    participant B as Backend
+    participant R as Redis
+    alt Separate commands
+        P->>R: GET shared timeout
+        R-->>P: 900 seconds
+        B->>R: SET shared timeout to 30
+        P->>R: GETEX route EX 900
+        Note over R: One renewal used the old timeout
+    else Lua script
+        B->>R: SET shared timeout to 30
+        P->>R: EVAL GET timeout and GETEX route
+        R-->>P: Route renewed for 30 seconds
+        Note over R: Both renewal operations run together
+    end
+```
+
+Lua is useful for consistent configuration reads here, although it is optional when the timeout never changes. Our lock renewal and release scripts in [phase 18](#phase-18) have a stricter need for atomicity because they compare the owner UUID before expiring or deleting a lock.
+
+### What happens when the user stops interacting?
+
+When the route expires, the project ID is still available in the assigned pod's `project-id` label. The reaper discovers the project by listing busy Kubernetes pods and checking their Redis routes.
+
+```mermaid
+sequenceDiagram
+    participant F as Frontend or preview
+    participant P as Reverse proxy
+    participant R as Redis
+    participant S as PodReaperService
+    participant K as Kubernetes
+    participant A as Spring Boot API
+    A->>R: On deployment, save global timeout without TTL
+    A->>R: Save project route with configured TTL
+    F->>P: User activity
+    P->>R: GETEX route using inactivity timeout
+    R-->>P: Renewed route
+    Note over R: No activity for the configured timeout
+    R->>R: Route expires
+    par Frontend detects expiry
+        opt User interacts before the next status poll
+            F->>P: Activity request
+            P->>R: GETEX expired route
+            R-->>P: Key missing
+            P-->>F: HTTP 404
+        end
+        F->>A: Poll preview status
+        A->>R: Check route and latest event
+        R-->>A: Route missing, expiry event may be pending
+        A-->>F: active=false
+        Note over F: Remove iframe and show expiry message
+    and Scheduled pod cleanup
+        S->>R: Acquire scan lock and project lock
+        S->>K: Recheck busy pod
+        S->>R: Confirm route expired and verify owner
+        S->>K: Request pod deletion
+        K-->>S: Deletion accepted
+        S->>R: Remove project route and publish PREVIEW_EXPIRED
+        S->>R: Release locks
+    end
+```
+
+These two operations can happen in either order. For example, with a 90-second timeout, the browser usually detects expiry at its next 10-second poll, even if cleanup runs much later. A click after expiry cannot bring the route back. The project files remain in MinIO, so the user can click Run Preview again. The reaper also handles terminal pods and leaves unused warm-pool pods alone.
+
+### What happens inside reapPod()?
+
+We first read the candidate's `project-id` label and acquire that project's deployment lock. After taking the lock, we fetch the pod again because the candidate came from an earlier list. The UID is the unique identifier of a Kubernetes pod throughout its lifetime. If a pod is deleted and another pod is created with the same name, it receives a new UID. We skip a missing, terminating, replaced or reassigned pod. See [Kubernetes object metadata](https://kubernetes.io/docs/reference/kubernetes-api/definitions/object-meta-v1-meta/).
+
+```mermaid
+flowchart TD
+    A[Read project-id label] --> B{Acquire project lock?}
+    B -->|No| C[Skip and scan next pod]
+    B -->|Yes| D[Fetch current pod]
+    D --> E{Same assigned pod?}
+    E -->|No| F[Release project lock]
+    E -->|Yes| G[Read Redis route, pod IP and phase]
+    G --> H{Active route matches or IP missing, and pod non-terminal?}
+    H -->|No| I[Verify project lock ownership]
+    H -->|Yes| V{Running pod with matching IP?}
+    V -->|No| F
+    V -->|Yes| W{Two refused TCP connections?}
+    W -->|No or uncertain| F
+    W -->|Yes| I
+    I --> J[Delete using current resourceVersion]
+    J --> K{Deletion accepted?}
+    K -->|No| F
+    K -->|Yes| L[Verify lock ownership again]
+    L --> M[Remove route and publish expiry if it belongs to this pod or expired]
+    M --> F
+```
+
+If a route exists but the pod IP is temporarily missing, we keep the pod unless its phase is terminal. `Failed` and `Succeeded` are the terminal phases explained in [phase 18](#phase-18).
+
+As explained in [phase 18](#phase-18), Vite can stop while the pod remains Running. If the proxy cannot reach Vite, it can return HTTP 502. The next deployment uses `isViteRunning()` to probe the old pod, removes it if the probe fails and claims a replacement. The reaper also checks Vite on assigned Running pods whose Redis route matches their IP, even when the user keeps the route alive through interaction.
+
+#### Why does the reaper check TCP instead of HTTP?
+
+TCP is a transport protocol that lets two processes connect and exchange data reliably. Vite listens on port 5173, and a browser first establishes a TCP connection before sending an HTTP request to it.
+
+During deployment, `isViteRunning()` requires an HTTP 2xx response to verify that the preview can be served. For cleanup, `isViteUnreachable()` only needs to know whether Vite is listening. A compilation error might cause Vite to return HTTP 500, but its TCP port still accepts connections. Checking the port lets us keep that pod available while the user fixes the error.
+
+The reaper runs `node -e` inside the runner container using our existing Kubernetes exec command. Java passes the pod IP as an argument to the inline JavaScript, which attempts a connection using Node's `net` module.
+
+```javascript
+const socket = net.createConnection({
+    host: process.argv[1],
+    port: 5173
+});
+```
+
+The socket reports `connect` when the connection succeeds, `ECONNREFUSED` when it is explicitly rejected, or a timeout if it does not respond within two seconds. `socket.destroy()` closes the temporary connection once its result is known. If the first attempt is refused, the script waits one second and retries. Only two consecutive refusals are treated as confirmed failure. A successful retry, timeout or other network error preserves the pod for the next scan.
+
+#### How does the result reach Java?
+
+The Node.js probe sets `process.exitCode = 42` after both attempts are refused. The number 42 is our own convention, chosen to distinguish this specific result from unrelated command failures. It is the exit status of the temporary Node process, while the runner container continues running.
+
+```mermaid
+sequenceDiagram
+    participant J as Java execCommand()
+    participant N as Node process in runner
+    participant V as Pod port 5173
+    J->>N: Execute TCP probe via Kubernetes exec
+    N->>V: Connect
+    V-->>N: ECONNREFUSED
+    Note over N: Wait one second
+    N->>V: Connect again
+    V-->>N: ECONNREFUSED
+    N-->>J: Linux process exit code 42 via ExecWatch
+    Note over J: CommandResult.exitCode() == 42
+```
+
+Our existing `execCommand()` waits for the result using `execWatch.exitCode().get(...)` and stores it in `CommandResult`, as explained in [phase 18](#phase-18). The liveness command has a six-second overall timeout. `isViteUnreachable()` returns true only if `result.exitCode() == 42`.
+
+| Probe exit code | Meaning |
+| --- | --- |
+| `0` | No confirmed connection failure |
+| `42` | Both connections were explicitly refused |
+| `-1` or another value | Exec result unavailable or some other command failure |
+
+The probe runs while the reaper holds the same project lock as deployment and dependency refresh. A confirmed failure follows the existing cleanup path shown above, with expiry reason `UNAVAILABLE`, allowing the user to run Preview again.
+
+The reaper releases the project lock in `finally`. If one pod throws an exception, the surrounding loop logs it and continues to the next pod. The global scan lock is renewed outside that inner `try-catch`, so losing it stops the entire scan.
+
+### Why do we reuse the deployment lock?
+
+The scheduled method acquires `lock:pod-reaper` so only one Spring Boot instance scans at a time. Before deleting an individual pod, it also acquires `lock:deploy:project:{projectId}`. This is the same lock used for deployment and dependency refresh, so cleanup cannot overlap their normal execution.
+
+#### Scenario 1 — Two instances start a scheduled scan
+
+```mermaid
+sequenceDiagram
+    participant A as Spring Boot instance A
+    participant B as Spring Boot instance B
+    participant R as Redis
+    A->>R: Acquire lock:pod-reaper
+    R-->>A: Acquired
+    B->>R: Acquire the same lock
+    R-->>B: Rejected
+    Note over B: Skip this scan
+    A->>A: Scan assigned pods
+    A->>R: Release scan lock
+```
+
+#### Scenario 2 — The user runs Preview again before the old pod is deleted
+
+The Redis route has expired, but the old pod may still be running Vite. Deployment finds assigned pods using their Kubernetes labels in `findActivePod()`, so it can discover one even if its Redis route is missing. It checks that Vite is running, synchronizes files, installs dependencies if needed and verifies the build. A healthy pod can be reused, which saves startup time and preserves its installed dependencies.
+
+```mermaid
+sequenceDiagram
+    participant F as Frontend
+    participant D as Deployment Service
+    participant P as PodReaperService
+    participant R as Redis
+    participant K as Kubernetes
+    Note over R,K: Route expired, assigned pod still exists
+    F->>D: Run Preview
+    alt Deployment acquires project lock first
+        D->>R: Acquire lock:deploy:project:3
+        R-->>D: Acquired
+        P->>R: Acquire same project lock
+        R-->>P: Rejected
+        Note over P: Skip project 3 and scan next pod
+        D->>K: Find assigned pod and check Vite
+        K-->>D: Existing pod is serving requests
+        D->>K: Reuse pod, sync files and verify build
+        D->>R: Register fresh route and publish PREVIEW_READY
+        D->>R: Release project lock
+        D-->>F: Preview URL
+        Note over P,R: Next scan finds the renewed route and keeps the pod
+    else Reaper acquires project lock first
+        P->>R: Acquire lock:deploy:project:3
+        R-->>P: Acquired
+        D->>R: Acquire same project lock
+        R-->>D: Rejected
+        D-->>F: HTTP 409, project is busy
+        P->>K: Delete expired pod
+        P->>R: Publish PREVIEW_EXPIRED
+        P->>R: Release project lock
+        F->>D: Retry Run Preview
+        D->>R: Acquire project lock
+        D->>K: Claim a warm pod and build project
+        D->>R: Register fresh route and publish PREVIEW_READY
+        D->>R: Release project lock
+        D-->>F: Preview URL
+    end
+```
+
+If cleanup has already finished, deployment goes directly to the warm-pod path. If Kubernetes is still deleting the old pod, `findActivePod()` skips it using its deletion timestamp. If deployment completes between the reaper's initial list and its per-project lock acquisition, the reaper reads the fresh Redis route under the lock and preserves the reused pod.
+
+#### Scenario 3 — A deployment replaces an unhealthy pod after the reaper listed it
+
+```mermaid
+sequenceDiagram
+    participant P as PodReaperService
+    participant D as Deployment Service
+    participant K as Kubernetes
+    P->>K: List assigned pods
+    K-->>P: Pod A assigned to project 3
+    D->>D: Acquire project lock
+    D->>K: Vite probe fails, replace Pod A with Pod B
+    D->>D: Release project lock
+    P->>P: Acquire project lock
+    P->>K: Fetch Pod A again
+    K-->>P: Pod A no longer exists
+    Note over P: Skip deletion and release lock
+```
+
+If the original name now belongs to a different pod, the UID check also skips deletion.
+
+#### Scenario 4 — The reaper's project lock expires
+
+```mermaid
+sequenceDiagram
+    participant P as PodReaperService
+    participant R as Redis
+    participant D as Deployment Service
+    P->>R: Acquire project 3 lock with owner A
+    Note over P: Reaper stalls for more than 10 minutes
+    R->>R: Lock expires
+    D->>R: Acquire same lock with owner B
+    R-->>D: Acquired
+    P->>R: Renew as owner A
+    R-->>P: Rejected (current owner B)
+    Note over P: Stop deleting this pod
+    P->>R: Release as owner A from finally
+    R-->>P: Rejected (B still owns lock)
+```
+
+If the reaper continued, it could delete the pod the user is currently deploying. It calls `renewLock()` before deletion and checks that its UUID A still owns the key. Redis finds owner B and rejects renewal. Java throws a conflict exception before reaching the delete operation. The `finally` block attempts to release A's lock, but its ownership check preserves B's lock. The scan then continues with the next pod.
+
+#### Scenario 5 — The pod changes before deletion
+
+```mermaid
+sequenceDiagram
+    participant P as PodReaperService
+    participant K as Kubernetes
+    P->>K: Fetch pod and resourceVersion
+    K-->>P: Version 100
+    Note over K: Pod label or status changes to version 105
+    P->>K: Delete pod with version 100
+    K-->>P: 409 Conflict
+    Note over P: Skip pod and try again on next scan
+```
+
+Kubernetes tracks a `resourceVersion` for the current stored state of the pod. We pass the version back as an unchanged string. This is the same optimistic concurrency idea we used for pod assignment in [phase 18](#phase-18). See [Kubernetes API preconditions](https://kubernetes.io/docs/reference/kubernetes-api/definitions/preconditions-v1-meta/).
+
+The Redis project lock coordinates our deployment and reaper services. The resource version is a second check at the Kubernetes API, useful when another operation changes the pod after our last read. A deployment can also reuse a pod without updating its Kubernetes metadata, so the owner check and project lock remain necessary.
+
+| Mechanism | Race condition handled |
+| --- | --- |
+| Global reaper lock | Multiple instances scanning at once |
+| Per-project lock | Deployment, dependency refresh, project deletion and pod cleanup competing |
+| Re-fetching pod and checking UID | Outdated candidate, including a replaced pod |
+| Re-reading route under project lock | A previously expired route has been restored by deployment |
+| Lock owner UUID | Expired lock acquired by another request |
+| `resourceVersion` | Pod changed between lookup and deletion |
+
+If the reaper holds the project lock when a deployment arrives, the frontend receives HTTP 409 with the message `Project is busy with another operation. Please try again shortly.` An automatic build gets the same message and ends without triggering an LLM repair. The lock is released when cleanup finishes, and the user can retry the deployment.
+
+### Why publish to Redis Streams?
+
+We keep a separate stream for each project using the key `stream:preview:events:{projectId}`, for example `stream:preview:events:3`. Successful deployment appends `PREVIEW_READY`. After Kubernetes accepts a delete request, the reaper appends `PREVIEW_EXPIRED` with the reason (`INACTIVITY` or `UNAVAILABLE`). The stream survives the expiry of the route key and retains the project's recent lifecycle events according to the limits in the Redis key table above.
+
+For example, if the user deploys a preview, lets it expire and deploys again, the stream contains `PREVIEW_READY`, `PREVIEW_EXPIRED`, `PREVIEW_READY` in that order. Spring Boot uses `reverseRange(..., Range.unbounded(), Limit.limit().count(1))` to read the most recent event when a route is missing. This avoids relying on older lifecycle events. Redis Streams retain published events, and this lookup leaves them available to every viewer. There is no separate stream worker or consumer group reading or acknowledging these events in the current implementation.
+
+A Redis sorted set could also store events with their timestamps as scores and return the latest member. Its members must be unique, so adding `PREVIEW_READY` a second time would update the previous member's score. We would need an event ID in every member to retain repeated events. Streams generate an ID containing a millisecond timestamp and a sequence number, so even two identical events written in the same millisecond remain separate and ordered. Sorted sets work for our current lookup, while Streams give us built-in blocking reads through `XREAD` and consumer groups for future event processing. See [sorted sets](https://redis.io/docs/latest/develop/data-types/sorted-sets/) and [Streams](https://redis.io/docs/latest/develop/data-types/streams/).
+
+We considered replacing the stream with one Redis status key because availability is already determined by the route. We decided to keep Streams. PostgreSQL chat events record the AI's generation, build diagnostics and repair history. Preview events include manual deployments, inactivity expiry and Vite crashes, which can happen long after a chat completes. The independent stream preserves the lifecycle reason after the route disappears and can later support event-driven frontend notifications. Its limited retention keeps it useful for recent activity rather than a permanent audit log. If we introduce push notifications later, a Spring Boot listener can read the stream and forward events through a dedicated SSE or WebSocket connection to authorized viewers. The Redis connection stays on the server. A consumer group distributes work among consumers, so broadcasting to all viewers would need a fan-out mechanism or independent event reads.
+
+### How does the frontend know that a preview has expired?
+
+`PreviewPanel.tsx` calls `GET /api/projects/{projectId}/preview/status` as soon as the project opens and every 10 seconds afterward, including when there is no cached preview URL. It uses `setInterval(check, 10000)` for regular polling and skips overlapping requests. Polling pauses during manual deployment and stops when the component unmounts or access is denied. The frontend polls Spring Boot's HTTP endpoint for preview status. The proxy handles iframe HTTP/WebSocket traffic and user activity as described in [phase 17](#phase-17).
+
+Why do we go through Spring Boot for the status check?
+
+- **Security** — Redis remains internal. The browser uses an HTTP API and `@PreAuthorize` verifies that the user can view the requested project before reading its status.
+- **Centralized logic** — Spring Boot already manages deployment and pod cleanup, so it can combine the route and lifecycle event into a single status response for the frontend. We can also extend this endpoint with pod health information if required.
+- **Performance** — Reading a Redis route is inexpensive. Querying the Kubernetes API or probing Vite every 10 seconds for every viewer would generate additional requests. The current deployment and reaper flows handle their respective health checks.
+
+Spring Boot checks whether the route key exists in Redis. If it exists, the API returns `{"active":true,"expiredReason":null,"previewUrl":"http://project-3.localhost:8090"}`. If it is missing, the service reads the latest stream event and checks the route once more in case a new deployment registered it in the meantime. It returns `{"active":false,"expiredReason":"INACTIVITY","previewUrl":null}` for an inactivity event, or a null reason if the relevant expiry event is unavailable. `active` is the boolean field in this API response. It represents route availability for the frontend.
+
+Earlier, the frontend waited for both `active: false` and an expiry reason. The preview could therefore remain on screen after its route expired, waiting for the reaper to run. Now it removes the iframe on the first poll that returns `active: false`, clears its saved URL and shows a message. If no reason is available, the frontend displays "Preview expired." If the reaper already supplied `INACTIVITY`, it displays "Preview expired due to inactivity." Polling continues so the viewer can discover a later deployment and display an expiry reason published after the route disappeared. Pod cleanup and publishing the reason can finish in the background.
+
+When the user interacts, there is no need to wait for the next poll or send a separate status request first. The reverse proxy performs the existence check and renewal together using `GETEX`. It returns HTTP 204 if the TTL was renewed, or HTTP 404 if the route has expired. The activity reporter leaves UI updates to status polling, which also lets the user know when they can deploy again.
+
+#### A status poll overlaps with another user's deployment
+
+The second route check inside `getStatus()` handles the case where a user redeploys while another viewer is fetching the previous expiry event.
+
+```mermaid
+sequenceDiagram
+    participant F as Viewer
+    participant A as Spring Boot status API
+    participant R as Redis
+    participant D as Deployment Service
+    F->>A: Poll preview status
+    A->>R: GET route
+    R-->>A: Missing
+    A->>R: Read latest stream event
+    R-->>A: PREVIEW_EXPIRED
+    D->>R: Register fresh route after successful deployment
+    A->>R: GET route again
+    R-->>A: Route exists
+    A-->>F: active=true
+    Note over F: Keep the preview
+```
+
+### Project deletion and preview access
+
+**The original problem:** PostgreSQL denied project access after soft deletion, but the reverse proxy could still serve the saved preview URL using its Redis route. Browser activity could renew the route and delay pod cleanup.
+
+`softDeleteProject()` now acquires the same `lock:deploy:project:{projectId}` used by deployment and the reaper. If either operation owns it, deletion receives HTTP 409. If deletion owns it, a competing deployment receives HTTP 409 and the reaper skips that project until the next scan.
+
+The method suspends the class-level transaction and uses `TransactionTemplate` inside the lock. It rechecks permission, sets `deletedAt`, flushes the database update and removes the Redis route. The lock is released only after the transaction commits or rolls back. Deployment also rechecks edit permission after acquiring its lock, so an earlier authorization check cannot let a deleted project register a route again.
+
+```mermaid
+sequenceDiagram
+    participant O as Owner
+    participant S as Project service
+    participant R as Redis
+    participant DB as PostgreSQL
+    participant P as Pod reaper
+    O->>S: Delete project
+    S->>R: Acquire project lock
+    S->>DB: Begin transaction, set deletedAt and flush
+    S->>R: Remove preview route
+    S->>DB: Commit
+    S->>R: Release project lock
+    S-->>O: 204 No Content
+    P->>R: Acquire project lock on next scan
+    P->>P: Remove assigned pod with missing route
+    P->>R: Publish expiry and release lock
+```
+
+Redis and PostgreSQL are independent. If Redis removal fails, the database transaction rolls back. If the database commit fails after Redis removal, the project remains active in PostgreSQL and its owner can deploy it again. A successful deletion blocks new proxy requests and activity renewal immediately. If the reaper already released its lock while Kubernetes is still terminating the pod, deletion can proceed because the reaper's changes are finished. The frontend clears its iframe and cached URL on HTTP 403 or 404 and preserves the preview on temporary network/server failures.
+
+**A first-time viewer previously could not discover a running preview.** We verified that a newly invited viewer received `active: true` from Spring Boot but saw "No active preview" because the browser had never cached its URL. The status response now supplies the public `previewUrl` to authorized viewers. It uses the same URL as deployment, so a viewer can open the preview without permission to deploy.
+
+### What happens to an editor who already has the project open?
+
+The editor's chat session is associated with both their user ID and project ID. Soft deletion preserves those database rows, while the shared permission query rejects access to the project. Removing an editor's membership has the same effect on their permission checks.
+
+The preview-status poll detects HTTP 403 or 404 and informs the workspace. The workspace then removes the preview and loaded chat, code, old role and controls, clears the cached preview and tab keys, and displays Access unavailable with a Back to projects button. Unmounting aborts active frontend streaming, manual deployment and download requests. Server work that already completed is still persisted. HTTP 503 or a temporary network failure leaves the workspace open so the next poll can retry.
+
+The live tests verified access loss after membership removal, including an editor with their own saved conversation, and after owner deletion. See [phase 25](#phase-25) for verification and the [live testing report](live-testing-results.md) for evidence.
+
+## Phase 25
+
+### 30 December · Testing critical flows and closing the UI gaps
+
+We used Playwright to operate Brave against the live Spring Boot, MinIO, Redis and Kubernetes setup. The frontend checkout is `Prompt2AppFrontend`, a sibling of this backend repository. Two separate browser contexts represented the owner and collaborator, each with its own login and local storage. We created disposable projects, generated a counter application, tested edits and repairs, and deleted the projects when finished.
+
+We also ran targeted automated tests for failure paths that are difficult to reproduce at a precise moment in a real browser. This distinction matters when we assess reliability.
+
+| Test run | Result |
+| --- | --- |
+| Initial live Brave checks | 52 of 55 passed, three UI findings |
+| Live critical retest after the fixes | 25 of 25 passed |
+| Frontend behavior tests | 16 passed |
+| Frontend API contracts | 14 passed |
+| Backend tests for deployment, deletion, lifecycle and repair | 26 passed |
+| TypeScript and production frontend build | Passed |
+
+### What did we verify in the actual browser?
+
+| Scenario | Observed result |
+| --- | --- |
+| Generation and cancellation | Thought, messages, tool reads and file edits appeared during SSE. Stop before saving left the previous chat unchanged. Reload restored saved events. |
+| Build and runtime recovery | A TypeScript error produced BUILD_ERROR and REPAIR in the same assistant turn. The browser captured synchronous and Promise errors, counted duplicates and submitted both in one runtime repair request. |
+| Dependencies | A `dayjs` edit installed the new package. An ordinary edit reused the same pod with an unchanged dependency hash. |
+| Sharing and download | An invited viewer discovered the active preview and downloaded a valid 16-file ZIP. An editor had their own saved chat and could not delete the project. |
+| Inactivity and Vite crash | The 90-second route expired, the next 10-second poll closed the iframe and the reaper removed the pod. Stopping only Vite produced UNAVAILABLE despite ongoing activity. Redeployment recovered. |
+| Contention and deletion | Deployment and deletion returned 409 while another deployment owned the lock. Successful deletion removed the route immediately, produced 404 at the old preview URL, and released the project quota. |
+
+### The three findings and how we fixed them
+
+| Initial finding | Fix verified in the follow-up |
+| --- | --- |
+| Runtime alert covered a generated application button | The header is draggable. The panel stays inside the preview after dragging past an edge or resizing. See [phase 21](#phase-21). |
+| A removed editor still saw the old role, chat and editing controls | The workspace is unmounted on access denial, including its loaded chat and controls. See [phase 24](#phase-24). |
+| The Share dialog produced an accessibility warning | Added a dialog description for screen readers. The warning did not recur. |
+
+The backend test also verifies the case where the one automatic repair attempt fails. Frontend tests cover revocation while a chat or download is active, a late deployment result after revocation, and a temporary HTTP 503. The narrow deletion-versus-reaper race was covered by backend lock tests. These scenarios were verified in tests, while the successful repair and deployment/deletion contention were also exercised live.
+
+The [live testing report](live-testing-results.md) contains the detailed results, before-and-after screenshots and actual usage numbers. The [testing plan](testing-plan.md) lists steps to repeat after future changes.
+
+## Phase 26
+
+### Application-level observability
+
+Our objective is to understand Spring Boot health, agent and tool activity, token usage, and generation reliability. The initial setup monitors the application. Kubernetes, Redis, PostgreSQL, MinIO and node-level exporters are deferred.
+
+```mermaid
+flowchart LR
+    A[Spring Boot application]
+    A -->|Actuator metrics| P[Prometheus]
+    A -->|Logback file| L[Alloy file tailer]
+    L -->|Application log entries| O[Loki]
+    A -->|OTLP HTTP spans| T[Alloy OTLP receiver]
+    T --> B[Batch processor]
+    B -->|OTLP gRPC| E[Tempo]
+    P --> G[Grafana]
+    O --> G
+    E --> G
+```
+
+The metrics flow uses a pull model. Prometheus requests `/actuator/prometheus` every 15 seconds. Logs are pushed through Alloy. The file matcher finds `logs/prompt2app.log` at `/logs/prompt2app.log` in the container, the source tails new lines, and the writer sends them to Loki. We preserve the Alloy data volume for its read positions across restarts. Only the stable `service=prompt2app-backend` and `environment=development` labels are needed. Request and trace IDs remain in log content.
+
+### Why did we replace Brave with OpenTelemetry?
+
+Both Brave and OpenTelemetry can create and manage traces. Brave is a tracing library commonly used with Zipkin. OpenTelemetry provides a common standard and SDK for collecting and exporting telemetry, including traces, using OTLP (OpenTelemetry Protocol).
+
+Our Alloy receiver already accepts OTLP. Spring Boot 4 provides built-in OTLP trace export through its [OpenTelemetry starter](../pom.xml), so switching to OpenTelemetry lets Spring Boot send spans directly into the existing Alloy pipeline. See the [Spring Boot tracing guide](https://docs.spring.io/spring-boot/4.0/reference/actuator/tracing.html).
+
+### Where does Micrometer fit in?
+
+Micrometer provides the common Java APIs used by Spring Boot and our own application. Micrometer Observation tracks an operation's start and finish, while Micrometer Tracing provides the `Tracer` API we use to access the current span and trace ID. A tracing bridge connects those APIs to the underlying tracing library.
+
+Earlier, the bridge used Brave. Now it uses the OpenTelemetry SDK. Our AI service still calls `Tracer.currentSpan()`, and Logback still includes the trace and span IDs in its MDC. Generation IDs continue to identify user generations and automatic repairs, as explained in [phase 16](#phase-16).
+
+### How does a trace reach Grafana?
+
+Suppose a request arrives at `/api/chat/stream`. Spring Boot creates an observation for the HTTP request. The OpenTelemetry bridge records the trace and spans for instrumented operations within that request. A trace groups related spans, and each span records an operation's duration and status.
+
+```mermaid
+flowchart TD
+    A[HTTP request arrives] --> B[Micrometer Observation and Tracing]
+    B --> C[OpenTelemetry creates trace and spans]
+    C -->|Completed spans via OTLP HTTP :4318| D[Alloy OTLP receiver]
+    D --> E[Alloy batch processor]
+    E -->|OTLP gRPC :4317| F[Tempo stores traces]
+    F --> G[Grafana displays traces]
+    C -->|Trace and span IDs in MDC| H[Logback application file]
+    H --> I[Alloy file tailer]
+    I --> J[Loki stores logs]
+    J --> G
+```
+
+Spring Boot pushes completed spans to `http://localhost:4318/v1/traces`. Alloy groups them in batches and forwards them to Tempo through `tempo:4317`. Grafana reads the stored trace from Tempo. The same trace ID appears in the Logback file, which Alloy forwards to Loki. We can use that ID to find related application logs and spans. The application resource `service.name` matches the Loki service label `prompt2app-backend`.
+
+We sample all traces by default in local development (`TRACING_SAMPLING_PROBABILITY=1.0`) so an individual test request can be found reliably. The endpoint is configurable with `OTLP_TRACING_ENDPOINT`. The starter also includes an OTLP metrics registry, which we disable along with OTLP log export because Prometheus and Logback already handle those two signals.
+
+Only Spring Boot needs to be rebuilt and restarted to apply the new tracing dependency and configuration. The Kubernetes preview pods and existing Alloy, Tempo and Grafana containers can continue running.
+
+| Check | Live verification |
+| --- | --- |
+| Prometheus | Backend target `up = 1`, JVM/process metrics and Spring Boot ready time queryable. `http_server_requests_seconds_count` appeared after an application request and was subsequently scraped. |
+| Loki | A fresh backend API log was retrieved using `{service="prompt2app-backend",environment="development"}`. |
+| Tempo | First verified transport with a labeled synthetic span. The updated Spring Boot build then produced actual HTTP and authorization spans that were retrieved by their logged trace ID. |
+| Grafana | Existing Prometheus, Loki and Tempo data sources returned data through Grafana's proxy, including the actual Spring Boot request trace. |
+
+To repeat the verification, use [Grafana Explore](http://localhost:3000/explore). Select Prometheus and query `up{job="prompt2app-backend"}` or `http_server_requests_seconds_count{job="prompt2app-backend"}`. Select Loki and query `{service="prompt2app-backend",environment="development"}`.
+
+For traces, restart the backend with the updated Maven dependencies and YAML. Make a request such as `GET http://localhost:8081/actuator/health`. Find its 32-character trace ID in the application log, then select Tempo in Explore. Open the TraceQL tab, paste the trace ID by itself and run the query. You can also search by service name `prompt2app-backend`. Wait a few seconds for the batch exporter. During a long generation, completed child spans may arrive before the HTTP request span. Grafana can show `<root span not yet received>` until the request finishes and the root span arrives.
+
+We verified the new packaged backend on temporary ports 8082/8083 with schema changes disabled. The actual `/api/projects` request returned 403 and logged trace ID `6f28e57b3270771efde02beaa1857c42`; Tempo and Grafana returned the corresponding HTTP and security spans. A health request returned 200 and produced trace `61424d0d6dcd56d87984c2eec247f47c`. The temporary log file was separate from the running application log. The existing IDE instance was left running for the user to restart with the new dependencies. The package build and 13 targeted backend tests passed.
+
+Alloy v1.5.1 has no `validate` subcommand. We parsed and formatted the config with `alloy fmt`, restarted only Alloy and verified readiness plus real log and test-span delivery. The volume containing its read positions remained attached.
+
+Alloy's [configuration](../compose/observability/alloy/config.alloy) contains only the application log and trace pipelines. Its comments explain each component and persistent read positions. Prometheus labels should be bounded values such as model, operation, tool and status. Store project IDs, user IDs, generation IDs and trace IDs in execution records or logs. The execution-level research dataset is a separate future task.
+
+### Custom spans for deployment stages
+
+Spring Boot already instruments HTTP requests, Spring Security and Redis calls. Our Kubernetes commands are executed through the Fabric8 client, so individual stages were visible only in the deployment logs. In one manual deployment trace, the request took 6.17 seconds and the Redis operations took about 24 ms in total. The logs showed that the TypeScript check took 2.33 seconds and the Vite build took 2.55 seconds. We wanted to see these durations directly in the same trace.
+
+In [KubernetesDeploymentService](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/KubernetesDeploymentService.java), we use Spring Boot's injected `ObservationRegistry`. We wrap an existing operation using `observe()`.
+
+```java
+deploymentStage("preview readiness")
+        .observe(() -> waitForVite(redisLock, pod));
+```
+
+Micrometer starts the observation, runs the method synchronously and stops it when the method returns or throws an exception. Its tracing handler creates a new span ID under the currently active span and keeps the same trace ID. While the observation is active, Redis operations and other instrumented work inside it become child spans. After it finishes, Micrometer restores the previous active span. Exceptions are recorded on the failing span and continue through our existing error handling. The completed spans follow the export pipeline described above.
+
+For example, an expected trace for a new preview looks like this. Each indentation level shows a parent-child relationship. The parent duration includes time spent in its children.
+
+```text
+POST /api/projects/{id}/deploy
+  secured request
+    preview deployment
+      Redis SET (acquire lock)
+      deployment pod lookup
+      deployment pod allocation
+      deployment sync
+      deployment package.json hash
+      deployment installed package hash
+      deployment dependency installation (when required)
+      deployment TypeScript check
+      deployment build
+        Redis EVALSHA (renew lock)
+      deployment start file watcher
+      deployment start Vite
+      deployment preview readiness
+      deployment route registration
+        Redis SET / XADD / XTRIM / PEXPIRE
+      Redis EVALSHA (release lock)
+```
+
+An existing preview has additional health-check work and skips pod allocation and server startup when the current pod is healthy. The dependency installation span appears only when `pnpm install` runs. The same command observations also cover automatic deployment after AI generation and dependency refreshes.
+
+The outer observation is named `preview.deployment`. Individual stages use `preview.deployment.stage` with a bounded `stage` label. The contextual name, such as `deployment build`, makes the span easy to identify in Tempo. Micrometer also records timers from these observations, so Prometheus can aggregate deployment counts and durations without a separate timing implementation.
+
+#### Verify in Grafana
+
+1. Start the Compose services and Kind cluster, restore the port-forwards and restart Spring Boot with the updated code.
+2. Run a preview deployment and wait for the request to finish.
+3. In Grafana Explore, select Tempo, set the time range to the last 15 minutes and run this TraceQL query.
+
+   ```traceql
+   {name="preview deployment"}
+   ```
+
+4. Click the returned trace ID and expand `preview deployment`. Compare the build, readiness and other stage durations. A failed command should have an error on its span.
+5. Switch the Explore datasource to Prometheus and query `preview_deployment_stage_seconds_count` to check that the stage timers are scraped.
+
+The implementation passed 39 tests independently of the running Compose stack, including checks that failed builds record an error and an unchanged package manifest skips the installation timer. A subsequent live deployment confirmed the outer deployment span, its 14 child stage spans and the corresponding Prometheus timers.
+
+### Grafana dashboards and trace correlation
+
+Grafana reads data from four sources. Prometheus answers questions about application performance over time. PostgreSQL contains individual LLM invocation records. Tempo shows the request timeline and Loki shows what the application logged during it.
+
+```mermaid
+flowchart LR
+    DB[PostgreSQL usage logs] --> G[Grafana dashboards]
+    P[Prometheus metrics] --> G
+    G -->|Click trace ID| T[Tempo trace]
+    T -->|Logs for this span| L[Loki logs]
+    L -->|Open trace| T
+```
+
+The [`setup-observability.sh`](../scripts/setup-observability.sh) script runs after the local backend creates its database tables. It generates a private password, creates a `grafana_reader` database role and grants access to the usage statistics needed by the dashboards. Grafana gets the password from the ignored `compose/grafana.env` file. It loads the data source YAML and dashboard JSON files when it starts, so a new installation has the same dashboards without manual setup.
+
+The provisioned dashboards cover four areas.
+
+| Dashboard | Data shown |
+| --- | --- |
+| AI usage | Generation IDs, token mix, usage by generation and user, cache read ratio, model and tool counts and durations, individual calls with trace links |
+| Preview deployment | Deployment counts and errors, average duration and a ranked horizontal stage-duration chart |
+| Application health | API request counts, rate, errors, concurrency and latency by endpoint, JVM memory, threads and process CPU |
+| Generation reliability | First-build and final preview success, repairs, end-to-end duration, first-text time, model rounds per generation and repeated file-read batches |
+
+Grafana extracts the trace ID from the existing Logback `[traceId,spanId]` field. Tempo maps its service name to Loki's `service` label and filters the log text by trace ID. The ID remains in the log and database record, keeping it out of Prometheus and Loki's persistent labels. Alloy now parses Logback's timestamp, including its UTC offset, before sending the entry to Loki. Old lines without an offset use the configured `LOG_TIMEZONE` (Asia/Kolkata locally). A 15-second search margin also recovers historical log entries stored with collection timestamps. Previously a 7.79 ms tool span returned no logs because its log arrived in Loki about 5.7 seconds after the event.
+
+Live verification used an actual stored generation with three LLM calls and 16,299 total reported tokens. Its trace opened in Tempo with 48 spans. The root span's log link returned 18 matching Loki lines, and the expanded log displayed an Open trace link. A fresh disposable preview deployment also passed and produced the deployment stage metrics. All dashboard queries executed successfully through Grafana. Rates and interval count estimates depend on Prometheus scrape samples.
+
+### Custom generation metrics
+
+Spring AI already exposes model and tool execution counts, durations and active observations. Our [GenerationMetrics](../src/main/java/com/Shubh/Projects/Prompt2App/service/GenerationMetrics.java) class uses Micrometer's `MeterRegistry` to record additional application-level information, including generation outcomes, repair attempts, repeated file reads and provider-reported tokens.
+
+#### How counters and timers work
+
+```mermaid
+sequenceDiagram
+    participant A as Spring Boot
+    participant M as Micrometer registry
+    participant P as Prometheus
+    participant G as Grafana
+    A->>M: Increment counters and record durations
+    P->>A: GET /actuator/prometheus every 15 seconds
+    A-->>P: Current meter values
+    G->>P: PromQL query for the selected time range
+    P-->>G: Counts, rates and averages
+```
+
+A counter is a cumulative number that increases whenever an event occurs. For example, every subscribed generation increments this counter by one.
+
+```java
+registry.counter("prompt2app.generation.started").increment();
+```
+
+Micrometer exposes it as `prompt2app_generation_started_total`. If Prometheus collects values of 10 and 13 at consecutive scrapes, three generations started between those scrapes. The counter stays at 13 until another generation starts, even after all requests finish.
+
+Grafana uses `increase(counter[$__range])` to estimate the number of events during the selected dashboard period, and `rate(counter[$__rate_interval])` to estimate events per second. Prometheus accounts for counter resets when the backend restarts. It uses the available scrape samples, so interval counts may contain fractional estimates. Count panels round these values for display.
+
+A timer records how long an operation took. We start a `Timer.Sample`, then stop it when the generation stream terminates.
+
+```java
+Timer.Sample sample = Timer.start(registry);
+// Generate code, execute tools, save files, deploy and repair if required.
+sample.stop(registry.timer("prompt2app.generation.duration", "outcome", status));
+```
+
+```mermaid
+flowchart LR
+    A[Start timer] --> B[Generation completes after 30 s]
+    B --> C[Timer count = 1 and sum = 30 s]
+    C --> D[Next generation takes 50 s]
+    D --> E[Timer count = 2 and sum = 80 s]
+    E --> F[Mean = 40 s]
+```
+
+Prometheus exposes `prompt2app_generation_duration_seconds_count`, `_sum` and `_max`. The count tracks completed timer recordings, the sum accumulates their duration in seconds, and max represents the largest recorded duration within Micrometer's recent measurement window. To calculate the average during the Grafana time range, we divide the change in `_sum` by the change in `_count`.
+
+```promql
+sum(increase(prompt2app_generation_duration_seconds_sum[$__range]))
+/
+sum(increase(prompt2app_generation_duration_seconds_count[$__range]))
+```
+
+Labels distinguish a small set of categories, such as `outcome="succeeded"` or `outcome="build_failed"`. Each label combination has its own time series. We initialize these series at startup using `@PostConstruct` so Prometheus can scrape a zero baseline before requests arrive. Ratios and averages have no value when their denominator is zero.
+
+#### When are the metrics recorded?
+
+```mermaid
+flowchart TD
+    A[Subscribe to generation stream] --> B[Increment started counter and start timer]
+    B --> C[LLM call starts]
+    C --> D[Capture latest provider usage]
+    D --> E[Finalize call status and token counters]
+    E --> F{Tool call required?}
+    F -->|Yes| G[Record tool batch and read files]
+    G --> C
+    F -->|No| H[Save files and chat]
+    H --> I{Files edited?}
+    I -->|No, original attempt| J[Outcome NO_EDITS]
+    I -->|Yes| K[Build and record attempt result]
+    K -->|Success| L[Outcome SUCCEEDED or REPAIRED]
+    K -->|Repair possible| M[Increment repair counter]
+    M --> C
+    K -->|No repair possible| N[Outcome BUILD_FAILED]
+    I -->|No, repair attempt| N
+    J --> O[Stop timer in doFinally]
+    L --> O
+    N --> O
+```
+
+The outer stream in [AIGenerationServiceImpl](../src/main/java/com/Shubh/Projects/Prompt2App/service/impl/AIGenerationServiceImpl.java) starts one timer on subscription. All tool rounds and automatic repairs share the generation's invocation counter and timer. `doFinally()` records the duration and terminal outcome even if the stream fails or is cancelled. The first non-empty model text on the original attempt is also timed separately, giving us the time to first text (TTFT).
+
+```java
+// At subscription
+var sample = metrics.generationStarted();
+
+// When the entire stream terminates
+metrics.generationFinished(sample, outcome, context.invocationOrder.get());
+```
+
+The terminal outcome is one of `SUCCEEDED`, `REPAIRED`, `NO_EDITS`, `BUILD_FAILED`, `FAILED` or `CANCELLED`. The generation timer records one count for that outcome. A Micrometer distribution summary, `prompt2app.generation.model_calls`, also records the number of model invocations as a numeric observation. Its sum divided by its count gives the average calls per generation, including automatic repair rounds.
+
+#### First-build success and final preview success
+
+When `handleBuildResult()` receives the actual deployment result, it calls:
+
+```java
+metrics.buildFinished(repairAttempt, deploymentResult.successful(),
+        deploymentResult.repairable());
+```
+
+The counter `prompt2app.generation.build_attempts` has two labels. `attempt` is `initial` or `repair`. `outcome` is `succeeded`, `repairable_failure` or `other_failure`. If we subscribe to a repair attempt, `metrics.repairStarted()` increments the repair counter. A returned preview URL marks the generation as successful.
+
+Suppose ten code generations attempt deployment. Eight succeed immediately, one succeeds after repair and one remains unsuccessful.
+
+| Figure | Calculation | Result |
+| --- | --- | ---: |
+| First-build success | Successful initial builds / all initial builds | 8 / 10 = 80% |
+| Final preview success | (Succeeded + repaired) / (succeeded + repaired + build failed) | 9 / 10 = 90% |
+
+The first figure includes operational failures such as unavailable preview runners. The second measures completed deployment outcomes and excludes no-edit responses, unexpected stream errors and cancellations, which have separate outcome series. A successful model call only means its stream completed. The application must still pass deployment to count as a successful preview.
+
+#### LLM usage and cache-read ratio
+
+The [TelemetryAdvisor](../src/main/java/com/Shubh/Projects/Prompt2App/llm/advisors/TelemetryAdvisor.java) is inside the tool loop and receives metadata for each model invocation. It keeps the latest usage snapshot while chunks arrive. Its `usingWhen` cleanup runs on completion, failure or cancellation, then sends the same final call record to the metrics registry and PostgreSQL.
+
+```java
+private Mono<Void> record(UsageLog call) {
+    metrics.modelCallFinished(call);
+    return telemetryService.record(call);
+}
+```
+
+`modelCallFinished()` increments a call counter by status and token counters by kind (`input`, `output`, `total`, `cache_write`). The reported total is counted once for each invocation. If usage is missing, we leave the corresponding token measurement unreported.
+
+For the cache-read ratio, we need the input and cached token counts from the same call.
+
+```java
+if (call.getCachedTokens() != null && call.getPromptTokens() != null) {
+    tokens("cached_input", call.getCachedTokens());
+    tokens("cache_eligible_input", call.getPromptTokens());
+}
+```
+
+If one call reports 1,000 input and 600 cached tokens, and another call reports 500 input tokens with unknown cached usage, the cache-read ratio is `600 / 1000 = 60%`. Only the first call reports both measurements. The provider-reported ratio measures prompt cache reuse. See the earlier [token usage example](#what-did-our-cache-read-metrics-tell-us) for the relationship between input, output and cached token counts.
+
+The [AI usage dashboard](http://localhost:3000/d/prompt2app-ai-usage) also queries `usage_logs` in PostgreSQL for historical data, including usage grouped by user. For example:
+
+```sql
+SELECT user_id, SUM(prompt_tokens), SUM(completion_tokens)
+FROM usage_logs
+WHERE $__timeFilter(created_at)
+GROUP BY user_id;
+```
+
+#### Repeated tool calls
+
+Each generation attempt creates a [CodeGenerationTools](../src/main/java/com/Shubh/Projects/Prompt2App/llm/tools/CodeGenerationTools.java) instance with its own set of previously requested file batches. Before executing `Read_Files`, we remove leading slashes, remove duplicates and sort paths so order does not affect the comparison.
+
+```java
+List<String> batch = paths.stream()
+        .map(path -> path.startsWith("/") ? path.substring(1) : path)
+        .distinct().sorted().toList();
+
+metrics.fileReadStarted(paths.size(), !seenReadBatches.add(batch));
+```
+
+`Set.add()` returns `true` for a new batch and `false` when that batch is already present. `fileReadStarted()` increments the requested file count and a batch counter with `result=first` or `result=repeated`. A missing file also increments `prompt2app.tool.file_reads` with `result=missing`.
+
+| Requested files | Classification |
+| --- | --- |
+| A.tsx, B.tsx | First |
+| C.tsx | First |
+| /B.tsx, A.tsx | Repeated |
+
+The repeated batch rate is one repeated request divided by three tool requests, or 33.3%. An overlapping but different file set counts as a new batch. A repair attempt starts with an empty set because file contents may have changed. We continue reading the requested files and use the metric to study redundant tool work.
+
+#### Concurrent generation test
+
+Three independent project requests started together using separate test accounts to respect the free-plan project limit. Prometheus observed a peak of three active HTTP POST requests and three active model calls. The warm pool replenished its idle runners while projects were being assigned, allowing all three deployments to succeed.
+
+| Project | Model calls | Total tokens | Cached input tokens | Stream duration | Deployment duration |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Counter | 2 | 6,948 | 2,908 | 86.89 s | 75.39 s |
+| Task checklist | 2 | 7,319 | 5,676 | 124.07 s | 105.89 s |
+| Tip calculator | 2 | 7,426 | 2,916 | 76.76 s | 57.71 s |
+
+All previews returned HTTP 200 using the browser's HTML accept header. The six calls consumed 21,693 reported tokens, of which 11,500 were cached input (60.4% of the 19,049 input tokens). There were three tool executions and no automatic repairs. This is a small concurrent smoke test, sufficient to verify the pipeline and show that package installation dominates deployment time in this run. Custom outcome metrics were added afterward and begin collecting with the updated backend.
+
+#### Research data
+
+The [generation reliability dashboard](http://localhost:3000/d/prompt2app-generation-reliability) combines the custom counters, timers and summaries explained above. For controlled experiments, persist the outcome and timings under each generation ID so we can join them with usage records, calculate distributions and compare tokens per successful generation across agent implementations and cache strategies. Prometheus provides aggregate operational measurements. A small successful batch is insufficient to establish a reliable first-build success rate.
+
+### Compose relocation and MinIO health
+
+At this stage the [root Compose file](../compose/compose.yaml) included the observability services and used the explicit project name `prompt2app`. Before the health-check fix, the resolved PostgreSQL and MinIO service settings matched the previous file. The default Docker network name changed to `prompt2app-network`. Their named volumes stayed the same under that project name. A previous directory-derived project name, `compose`, had created separate volumes. [Phase 27](#phase-27) later made the observability stack optional again.
+
+The MinIO image has `mc` but lacks `curl`, so we replaced the failing health check with `mc ready local`. Recreating only the MinIO container preserved its attached volume and returned a healthy Docker status and HTTP 200. The current database had no projects or file rows and both inspected MinIO volumes lacked project buckets. The original starter archive was verified to match the prior QA starter byte-for-byte after excluding the lockfile. Restoring the missing buckets and template is a separate local setup step.
+
+## Phase 27
+
+### Reproducible local setup
+
+Our local setup uses Docker Compose for the editor frontend, PostgreSQL and MinIO. Kind manages the Spring Boot backend, Redis, reverse proxy and preview pods. Both use Docker images, while Kubernetes additionally handles pod scheduling, readiness and replacement. PostgreSQL and MinIO keep their volumes independently of the cluster. Redis stays with the preview pods because its routes and locks refer to the current cluster's resources.
+
+```mermaid
+flowchart LR
+    B[Browser] -->|5173| F[Compose frontend]
+    B -->|8080| A[Kind Spring Boot]
+    B -->|8090| P[Kind reverse proxy]
+    A -->|ExternalName Services| D[(Compose PostgreSQL)]
+    A --> M[(Compose MinIO)]
+    A --> R[(Kind Redis)]
+    P --> R
+    P --> V[Kind preview pod on 5173]
+    A -->|Kubernetes API exec| V
+    M -->|Read-only sync| V
+```
+
+The startup script builds the Spring Boot JAR and React bundle on the host before packaging them into runtime images. `mvn --batch-mode -DskipTests package` compiles and packages the executable JAR while skipping test execution. We reuse Maven's existing dependency cache. The frontend reinstalls npm dependencies when the lockfile changes and copies only its compiled `dist` files into Nginx. We load the backend and proxy images into Kind because Kind's container runtime has its own image store.
+
+#### What is the Docker build context?
+
+In `docker build -t prompt2app-backend:local .`, the final dot means the current directory. Docker makes the files in that directory available to the image builder. This is called the build context. A Dockerfile instruction such as `COPY target/Prompt2App-*.jar app.jar` looks for the JAR in that context.
+
+The `-t` argument assigns an image name and tag. In `prompt2app-backend:local`, `prompt2app-backend` is the name and `local` is a label we chose for local builds. Tags such as `v1` and `latest` can identify other builds. `local` has no special meaning to Docker. We load this named image into Kind and the backend Deployment references the same name and tag.
+
+The backend repository also contains `src/`, logs, local credential files and Git history. Our `.dockerignore` excludes those files from the build context. `*` excludes the files, `!target/` allows the target directory, `target/*` excludes its contents, and `!target/Prompt2App-*.jar` includes the executable JAR again. The Dockerfile can then copy the packaged application without sending the entire repository to the builder. The frontend uses the same idea for `dist/`. This also fits a future CI pipeline where Maven and npm build the artifacts before the Docker images are created. The normal startup script already builds the artifacts locally. `--skip-build` reuses existing images. See [Docker build context](https://docs.docker.com/build/concepts/context/).
+
+#### Why does Nginx use `try_files`?
+
+After Vite builds the React application, we have HTML, JavaScript and CSS files in `dist/`. Nginx is the HTTP server that sends these files to the browser. Compose forwards port 5173 on the Mac to Nginx's port 80 in the container.
+
+```nginx
+server {
+    listen 80;
+    root /usr/share/nginx/html;
+    index index.html;
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}
+```
+
+| Configuration | Meaning |
+| --- | --- |
+| `root /usr/share/nginx/html` | Directory containing the compiled React files |
+| `index index.html` | Default file when the browser requests a directory |
+| `location /` | Apply these rules to incoming request paths |
+| `$uri` | The current request path, such as `/assets/index.js` |
+| `$uri/` | Check whether that path refers to an existing directory |
+| `/index.html` | Fallback if the requested file or directory is missing |
+
+When the browser requests `/assets/index.js`, Nginx looks for `/usr/share/nginx/html/assets/index.js` and serves the file if it exists. Clicking a React Router link usually changes the page using JavaScript. Refreshing `/projects/3` sends a new HTTP request to Nginx, which has no physical file for that route. The `try_files` fallback serves `index.html` while keeping `/projects/3` in the browser's address bar. The JavaScript loads, React Router reads the current path and renders project 3. That is how direct navigation and refresh work without returning a 404. The frontend bundle uses the backend API URL configured at build time.
+
+The backend runs with a dedicated Kubernetes ServiceAccount. Its Role allows the existing pod operations and exec calls in the development namespace. It has no permission to read Kubernetes Secrets through the API. Its own credentials are injected as environment variables from a Secret by the local startup script. The React starter is also seeded into MinIO when absent, so project creation works on a fresh installation.
+
+### How do the local scripts work?
+
+`start-local.sh` coordinates the setup. It calls `setup-preview-access.sh` to prepare MinIO, Redis, the preview pool and its network policies. With the `--observability` flag, it also calls `setup-observability.sh`. Bash executes the commands in order. macOS and Linux support Bash. On Windows, use a WSL 2 Linux terminal with [Docker Desktop WSL integration](https://docs.docker.com/desktop/features/wsl/).
+
+#### Basic shell syntax used in our scripts
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+repo_dir="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repo_dir"
+```
+
+| Syntax | Meaning |
+| --- | --- |
+| `#!/usr/bin/env bash` | Choose Bash as the program that executes this script |
+| `set -e` | Stop the script when an unhandled command fails |
+| `set -u` | Treat an attempt to read an unset variable as an error |
+| `set -o pipefail` | Make a pipeline fail if any command in it fails |
+| `$0` | The path used to invoke the script |
+| `dirname "$0"` | Get the folder containing the script |
+| `..` | Move up one directory from `scripts` to the repository |
+| `pwd` | Print the current directory's full path |
+| `$(command)` | Run a command and substitute the result |
+| `"$repo_dir"` | Read the variable as one argument, even when the path contains spaces |
+
+The `repo_dir` line finds the repository regardless of where we invoke the script. This matters because our local path contains `Interview Prep`, with a space in the name. The script changes to that directory so relative paths such as `compose/compose.yaml` work consistently.
+
+#### Environment files and the namespace
+
+A shell variable is a name containing a value. For example, `namespace=prod` assigns the text `prod`. `export` makes a variable available to programs started by that shell. `source compose/local.env` reads the assignments from the file into the current shell. These local settings files are ignored by Git.
+
+| File | What it contains |
+| --- | --- |
+| `compose/local.env` | The selected `PROMPT2APP_NAMESPACE` |
+| `compose/backend.env` | The OpenAI key, JWT signing key and optional Stripe keys |
+| `compose/minio.env` | Private MinIO root and preview reader credentials |
+| `compose/grafana.env` | Read-only PostgreSQL password for optional Grafana setup |
+
+The actual local files are listed in `.gitignore`, so Git ignores their contents when staging new files. The `.example` files are tracked templates showing which variables a new developer needs. `minio.env` needs no separate example because `setup-preview-access.sh` generates it automatically. The Compose YAML defines the services, and the observability Compose file remains optional.
+
+Our default namespace is `prompt2app-dev-namespace`. A Kubernetes namespace groups resources, so the development and production workloads can have names such as `dev` and `prod` without their Services and Deployments sharing the same namespaced resources.
+
+```bash
+namespace="${PROMPT2APP_NAMESPACE:-prompt2app-dev-namespace}"
+```
+
+This reads the environment variable when it has a value and uses the default if it is unset or empty. To change it, edit `compose/local.env` or pass an environment variable when invoking the script. The startup script creates the namespace and uses `kubectl -n "$namespace"` when applying the namespaced YAML files. The same manifests therefore work in another namespace.
+
+The backend Deployment passes its actual namespace to Spring Boot through Kubernetes' Downward API (`fieldRef: metadata.namespace`). In `application.yaml`, `preview.namespace` reads that environment variable. The deployment service and pod reaper both use this configured value for their Kubernetes API calls. A backend running directly from IntelliJ can read the local settings file too.
+
+#### Generate files and pass credentials between commands
+
+On the first run, `[[ ! -f "$credentials_file" ]]` checks whether the credentials file is missing. The `if` block runs only when that is true. Before writing credentials, both scripts set `umask 077`, which controls the permissions of newly created files.
+
+Linux uses permission values `4` for read, `2` for write and `1` for execute. Adding those values produces a permission digit. The three digits represent the file owner, its group and other users.
+
+| Permissions | Owner | Group | Others |
+| --- | --- | --- | --- |
+| `666` | Read + write (`6`) | Read + write (`6`) | Read + write (`6`) |
+| `600` | Read + write (`6`) | None (`0`) | None (`0`) |
+| `700` | Read + write + execute (`7`) | None (`0`) | None (`0`) |
+
+`umask 077` removes all group and other permissions. A regular file normally requests mode `666`, which becomes `600` after applying this mask. A new directory normally requests `777`, which becomes `700`. The owner is the operating system account running the script, such as your macOS account. Another developer cloning the repository and running the script generates their own credentials under their own local account. Git repository ownership is independent of Linux file ownership. We can inspect the actual permissions using `ls -l compose/backend.env`, where `-rw-------` represents mode `600`.
+
+The heredoc feeds several lines to `cat` as input and writes them to the file.
+
+```bash
+cat > "$credentials_file" <<EOF
+MINIO_ROOT_USER=minioadmin
+MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)
+MINIO_PREVIEW_USER=preview-reader
+MINIO_PREVIEW_PASSWORD=$(openssl rand -hex 24)
+EOF
+```
+
+`EOF` is a chosen delimiter. Everything between `<<EOF` and the closing `EOF` is passed to `cat` on standard input. The delimiter itself stays outside the written content. Because it is unquoted, Bash expands the `$(...)` expressions before writing. Each `openssl rand -hex 24` generates 24 random bytes, displayed as 48 hexadecimal characters. Existing credential files are reused on subsequent runs.
+
+We also use a pipe (`|`) to send the output of one command to the input of the next. For example:
+
+```bash
+kubectl create namespace "$namespace" --dry-run=client -o yaml |
+    kubectl apply -f -
+```
+
+The first command generates the Namespace YAML in memory without creating a resource. `-o yaml` selects its output format. The second command reads that output from standard input (`-f -`) and applies it to the cluster. Kubernetes creates the namespace if needed or reuses the existing namespace. For Secrets, the same pattern reads the credential values from a local file, produces Secret YAML and sends it directly to `kubectl apply --server-side`, avoiding printing the credentials or storing a separate Secret YAML file.
+
+The setup script also asks `getent ahostsv4 host.docker.internal` inside the Kind node to look up the Docker host's IPv4 address. `awk 'NR == 1 {print $1}'` takes the first field of the first output line. We use the result for the exact `/32` MinIO egress exception explained in [phase 17](#restricting-preview-pod-traffic-and-minio-access).
+
+#### Startup order and what each step waits for
+
+```mermaid
+flowchart TD
+    A[Read flags and reuse local settings] --> B[Build images unless skip-build]
+    B --> C[Start PostgreSQL, MinIO and frontend]
+    C --> D[Create or resume Kind and wait for node Ready]
+    D --> E[Load Docker images into Kind]
+    E --> F[Seed MinIO, apply policies, wait for Redis and warm pods]
+    F --> G{Observability flag?}
+    G -->|Yes| H[Start Prometheus, Loki, Tempo and Alloy]
+    H --> I[Apply backend ConfigMap and Secret]
+    G -->|No| I
+    I --> J[Roll out Spring Boot and reverse proxy]
+    J --> K[Wait for backend readiness and proxy rollout]
+    K --> L{Observability flag?}
+    L -->|Yes| M[Configure Grafana database access and start Grafana]
+    M --> N[Start port-forwards and backend log follower]
+    L -->|No| O[Start port-forwards]
+```
+
+1. **Read settings and build.** Generate credential files only when missing, check conflicting local API and preview ports, then build and tag the images. `--skip-build` reuses existing images. For the frontend, the script hashes `package-lock.json` and runs `npm ci` when the saved hash is missing or has changed.
+2. **Start Compose services.** `docker compose up -d --wait --no-build postgres minio frontend` starts the containers in the background using the existing images. PostgreSQL must pass `pg_isready` and MinIO must pass `mc ready local`. The frontend must be running.
+3. **Prepare Kind.** `docker container inspect` checks whether the control-plane container exists. `docker start` resumes a stopped node and `kind create cluster` creates a fresh one. `kubectl wait` waits for the node to be Ready before `kind load docker-image` copies the backend and proxy images into its container runtime.
+4. **Prepare preview infrastructure.** `setup-preview-access.sh` creates the MinIO template and restricted reader, applies the Redis service and network policies, and starts the warm preview pool. Redis must return `PONG` and the runner containers must have `pnpm` installed.
+5. **Start monitoring collectors if requested.** The `--collectors-only` mode starts Prometheus, Loki, Tempo and Alloy so the OTLP receiver is ready before Spring Boot starts. It reloads Alloy's mounted configuration using its local HTTP endpoint.
+6. **Configure and deploy the application.** The startup script applies the observability ConfigMap and backend Secret, then the backend and reverse proxy Deployments. `kubectl rollout restart` replaces existing application pods so they pick up the new image and environment variables, even when the image tag is unchanged. The backend readiness probe calls `/actuator/health`. The script waits for both rollouts to finish.
+7. **Start Grafana if requested.** The `--grafana-only` mode runs after Spring Boot has initialized its database schema. It creates or updates Grafana's read-only database login, grants access to the usage columns and starts Grafana with the provisioned data source and dashboard files. It checks Grafana's `/api/health` endpoint before continuing.
+8. **Expose the application.** Start the API and Actuator port-forwards on 8080 and 8081, plus the reverse proxy forward on 8090. When monitoring is enabled, also start following the backend logs. These background processes run concurrently while the script remains open.
+
+The startup stages before the final background processes execute in sequence. A health or rollout check must succeed before the dependent stage starts.
+
+#### Optional observability with the Kind backend
+
+```bash
+./scripts/start-local.sh --observability
+# Reuse existing images if the backend and frontend have already been built.
+./scripts/start-local.sh --skip-build --observability
+```
+
+With the flag, the main script starts Prometheus, Loki, Tempo and Alloy before the backend rollout. A Kubernetes ConfigMap named `prompt2app-backend-observability` supplies `OTLP_TRACING_ENABLED=true` and `OTLP_TRACING_ENDPOINT=http://host.docker.internal:4318/v1/traces` to Spring Boot. Without the flag, the ConfigMap sets tracing export to false. Public settings use the ConfigMap and application credentials remain in the existing Secret.
+
+The script handles the two flags independently using a Bash `case` block.
+
+```bash
+skip_build=false
+observability=false
+for arg in "$@"; do
+    case "$arg" in
+        --skip-build) skip_build=true ;;
+        --observability) observability=true ;;
+        # The actual script also handles --help and unknown options.
+    esac
+done
+```
+
+`"$@"` represents all command-line arguments. The loop checks each argument, allowing either order of the flags. The script passes the resulting tracing flag and endpoint into the ConfigMap using the `kubectl create ... --dry-run=client -o yaml | kubectl apply -f -` pattern explained earlier. In `k8s/dev/backend.yml`, `envFrom` loads the ConfigMap keys as environment variables inside the backend container. `application.yaml` reads those variables when Spring Boot configures its OTLP exporter.
+
+```mermaid
+flowchart LR
+    K[Spring Boot in Kind] -->|OTLP HTTP via Docker host| A[Alloy in Compose]
+    K -->|Logback console output| R[Container runtime logs on Kind node]
+    R -->|Kubernetes log API| C[kubectl logs follower on host]
+    C -->|Append| F[Host logs/prompt2app-kind.log]
+    F -->|Read-only bind mount| A
+    A --> L[Loki]
+    A --> T[Tempo]
+    P[Prometheus in Compose] -->|Host port 8081 forwarding| K
+```
+
+`localhost` inside the backend pod refers to the pod's own network. `host.docker.internal` reaches the existing Alloy receiver on the Docker host at port 4318. Prometheus requests `host.docker.internal:8081/actuator/prometheus`, and the existing management port-forward delivers that request to Spring Boot in Kind. We verified connectivity from the existing Kind node to Alloy's HTTP trace receiver.
+
+#### How backend logs reach Alloy
+
+Spring Boot's Logback console appender writes logs to standard output (stdout). The container runtime captures that output on the Kind node. Kubernetes makes container logs available through its API, which is why `kubectl logs` can retrieve them even when the backend runs in a separate pod.
+
+Our startup script executes the following command on the host, using the selected kubeconfig context and namespace.
+
+```bash
+kubectl logs --follow --tail=-1 deployment/prompt2app-backend \
+    -c backend >> logs/prompt2app-kind.log
+```
+
+| Part | Meaning |
+| --- | --- |
+| `deployment/prompt2app-backend` | Select the backend Deployment's pod |
+| `--follow` | Keep streaming new log lines as they are written |
+| `--tail=-1` | Include previous lines from the current container, including startup logs |
+| `-c backend` | Select the Spring Boot container |
+| `>> logs/prompt2app-kind.log` | Append the output of `kubectl` into a host file |
+
+The command executes from the host terminal, so Bash creates the file under the local repository. Pod logs remain available through `kubectl logs`. The script uses `umask 077` before creating the host file so new log files are readable only by the local owner.
+
+The existing Alloy container connects the host directory to its own filesystem using this Docker Compose bind mount:
+
+```yaml
+volumes:
+  - ../logs:/logs:ro
+```
+
+The two paths refer to the same files. Alloy's [configuration](../compose/observability/alloy/config.alloy) discovers `/logs/prompt2app.log` for the IDE backend and `/logs/prompt2app-kind.log` for the Kind backend. Its `loki.source.file` component tails the new lines, the timestamp processor preserves the original Logback timestamp, and `loki.write` sends them to Loki. Both files use the same service label and trace ID format, so Grafana's existing log and trace links work in both environments. This is a local development log bridge. A production Kubernetes installation can use a pod-aware collector.
+
+The full startup was verified with the containerised backend and frontend. Grafana initially accepted the connection before its API was ready and returned an empty reply. The readiness check now retries transient connection errors, allowing the startup to finish. A fresh application request reached Prometheus, Loki and Tempo. All four data sources and dashboards were provisioned and their queries passed. A disposable preview deployment returned HTTP 200 through the reverse proxy and generated 14 deployment-stage spans and 17 related backend log lines in Grafana.
+
+#### What happens to Redis keys when Kind restarts?
+
+Redis holds temporary routing information and coordination keys for the current cluster, including `route:*`, `lock:deploy:project:*`, `lock:pod-reaper`, preview event streams and the configured inactivity timeout. Pod IPs can change when the Kind node stops and starts, so restoring old routes from disk could direct a browser to an incorrect address.
+
+In `k8s/dev/infra.yml`, we use `redis-server --save "" --appendonly no`. Redis can write periodic database snapshots (RDB) or append operations to a disk log (AOF). We disable both because these keys are temporary. With the local Redis process restarted and no saved database, it starts with an empty keyspace. The backend can register new routes on deployment, and the reaper can remove assigned pods whose routes disappeared. PostgreSQL and MinIO continue to retain project data in their Docker volumes.
+
+There is no need to flush Redis every time the startup script runs. If Kind and Redis are already running, a normal script invocation should preserve their active routes and locks. The reset occurs when the Redis process actually restarts. See [Redis persistence](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/).
+
+We verified this in a temporary Redis pod. We created five keys covering routes, both lock types, the timeout and a preview stream. After shutting down Redis and letting Kubernetes restart the container, the key count was zero and the readiness probe passed. The main cluster's existing Redis data was left alone.
+
+#### Why does the script stay running at the end?
+
+The port-forwards must stay connected to Kubernetes while the browser uses the local application. The optional log follower must also remain connected for new pod logs to reach Alloy. `&` starts a command in the background and `$!` reads its process ID (PID). The script stores those PIDs in the `workers` array.
+
+```bash
+"${kube[@]}" port-forward svc/prompt2app-backend 8080:8080 8081:8081 &
+backend_forward=$!
+workers+=("$backend_forward")
+```
+
+The log follower uses `exec` inside a background subshell to replace that shell with the `kubectl logs` process. This lets the same cleanup mechanism track the actual log follower. The `while` loop uses `kill -0` to check that the two port-forward processes still exist, and `sleep 2` pauses between checks. If only the log follower fails, the script prints a warning and keeps the application accessible.
+
+`trap cleanup EXIT` runs our cleanup function when the script exits. `trap 'exit 0' INT TERM` also handles interruption, including Ctrl+C. Cleanup terminates the background processes launched by this script, including the optional log follower. The Kind node and Compose containers keep running until we stop them separately. See [the root README](../README.md#local-setup) for the start and stop commands.
+
+Use the [local setup instructions](../README.md) for the startup command, the optional image publishing workflow and the service URLs.
+
+**Verification.** The local startup succeeded with the existing Kind cluster and Docker volumes. Spring Boot health returned `UP`, the frontend returned HTTP 200 and its CORS preflight succeeded. A disposable account created a project from the MinIO template, deployed it into a warm pod, and accessed it through the reverse proxy. The disposable project was then deleted. This exercise did not invoke the LLM or Stripe.
+
+After making the namespace configurable, all 39 independent backend tests passed, with deployment and reaper tests using a non-default namespace. Kubernetes accepted the manifests in a different namespace during a server dry-run. In a temporary namespace, the backend identity could execute commands in its own namespace, but could not do so in another namespace or read Secrets. The Redis readiness command returned PONG. The existing running backend was left available, and the new configuration takes effect on the next normal startup.
 
 ## What does the platform support now?
 
 | Area | Current functionality |
 | --- | --- |
-| Project editor | JWT authentication, project membership and authorization, project creation with a React starter, MinIO file storage and a browser code view |
+| Project editor | JWT authentication, project management, sharing and role changes, project creation with a React starter, MinIO file storage, browser code view and ZIP download |
 | AI | Spring AI streaming, file-tree context, selective file reads, full-file generation and persisted ordered chat events |
-| Research telemetry | Reported input, output and cached tokens per model call; event-level token estimates; trace IDs; TTFT and deployment-stage timing logs |
-| Preview execution | Kubernetes warm pods, Redis routing, reverse proxy, dependency cache, TypeScript and build checks, HTTP readiness |
+| Research telemetry | Reported input, output and cached tokens per model call, event-level token estimates, trace IDs, TTFT logs and deployment-stage observations |
+| Preview execution | Kubernetes warm pods, Redis routing and lifecycle streams, reverse proxy, dependency cache, TypeScript and build checks, animated progress, HTTP readiness, inactivity expiry, Vite liveness and scheduled cleanup |
 | Error recovery | One automatic installation or build repair after generation; browser runtime error notifications and user-triggered **Fix issues** requests |
 | Iterative editing | MinIO synchronization, Vite HMR and conditional dependency installation with full preview reload |
 
-The next major pieces are live verification of automatic build repair, chat memory, browser functional tests (such as Playwright), metrics dashboards and reproducible benchmark workloads. Direct GPU KV-cache experiments, dependency-aware scheduling and production-grade sandbox isolation remain future work.
+The application-level testing results are in [phase 25](#phase-25). The initial three UI findings are closed. The current observability pipeline and its remaining work are in [phase 26](#phase-26).
+
+After the observability work, the next priorities are building the usage and billing screens. Chat memory, private preview URLs, token-limit enforcement and reproducible research benchmarks remain separate future work. See the [final testing plan](testing-plan.md) for the detailed acceptance checks and backend routes that still lack a frontend screen.
 
 ## End-to-end exercise
 
@@ -2597,7 +3808,7 @@ ORDER BY path;
 
 ## Keeping this guide incremental
 
-For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline e3c6393..HEAD` to find the next commits and extend the [ledger](history.md).
+For each new phase, record the triggering symptom, the smallest example that exposes it, the commit that changed the behavior and the verification result. Distinguish simulated checks from live runs. Use `git log --reverse --oneline b9df71f..HEAD` to find the next commits and extend the [ledger](history.md).
 
 ---
 
