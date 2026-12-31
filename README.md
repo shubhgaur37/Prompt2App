@@ -105,7 +105,7 @@ When the model edits files, the backend saves them and checks the build. It can 
 
 [![The React editor calls Spring Boot for chat and the reverse proxy for previews. Both services use Redis and reach the project pod.](docs/diagrams/architecture-3d.png)](https://shubhgaur37.github.io/Prompt2App/)
 
-Arrows show which service initiates each connection. Select the image to open the interactive map. Drag to rotate, select a service to see its connections, or choose **Generate**, **Deploy** or **Preview** to follow one request.
+Select a flow to highlight its arrows, then choose a numbered step or a service to narrow the view. **Auto repair** follows a failed build through its single retry. **Cleanup** explains expiry and pod deletion. **Monitor** shows the optional observability stack separately.
 
 The browser uses two connections. Spring Boot streams chat and build progress on port `8080`. Once the preview is ready, the browser loads a project URL such as `http://project-1.localhost:8090`. The reverse proxy looks up that hostname in Redis and forwards the request to the right pod.
 
@@ -114,7 +114,7 @@ The browser uses two connections. Spring Boot streams chat and build progress on
 <details open>
 <summary><strong>Generation and automatic repair</strong> · When does chat trigger a build?</summary>
 
-![A prompt streams a reply. Saving file edits triggers deployment. One eligible failure can loop back to the model, while a second failure ends the request.](docs/diagrams/generation.svg)
+[![A prompt streams a reply. Saving file edits triggers deployment. One eligible failure can loop back to the model, while a second failure ends the request.](docs/diagrams/generation.svg)](https://shubhgaur37.github.io/Prompt2App/generation.html)
 
 `POST /api/chat/stream` keeps one server-sent event stream open through generation, saving and deployment. The model can request existing files with `Read_Files`. A chat-only answer finishes after saving.
 
@@ -129,7 +129,7 @@ Browser errors follow a separate path. **Fix issues** sends the collected runtim
 <details>
 <summary><strong>Deployment</strong> · How does a project get a preview?</summary>
 
-![Deployment takes a project lock, reuses a healthy pod or claims an idle one, builds the project and checks Vite before registering a route.](docs/diagrams/deployment.svg)
+[![Deployment takes a project lock, reuses a healthy pod or claims an idle one, builds the project and checks Vite before registering a route.](docs/diagrams/deployment.svg)](https://shubhgaur37.github.io/Prompt2App/deployment.html)
 
 Automatic deployment and **Run Preview** use the same project lock. A competing manual deployment receives HTTP 409. Kubernetes maintains **two idle pods** and replaces each one as it is claimed.
 
@@ -142,7 +142,7 @@ The syncer copies files from MinIO into the runner’s workspace. The runner ins
 <details>
 <summary><strong>Preview lifecycle</strong> · What happens when a tab sits idle?</summary>
 
-![Activity renews a route. After expiry, a redeployment can restore it before cleanup. A stopped pod or repeated connection refusals can also trigger cleanup.](docs/diagrams/previews.svg)
+[![Activity renews a route. After expiry, a redeployment can restore it before cleanup. A stopped pod or repeated connection refusals can also trigger cleanup.](docs/diagrams/previews.svg)](https://shubhgaur37.github.io/Prompt2App/previews.html)
 
 The local route expires after **90 seconds** without reported activity. Opening or interacting with the preview renews a live route. The editor checks `GET /api/projects/{projectId}/preview/status` on open and every 10 seconds. These checks let viewers discover a preview or close an expired one without extending its lifetime.
 
@@ -166,7 +166,7 @@ Start with `./scripts/start-local.sh --observability` to provision [Grafana](htt
 <details>
 <summary><strong>Trace a generation from a dashboard to its logs</strong></summary>
 
-![Prometheus scrapes Actuator, Alloy forwards logs to Loki and traces to Tempo, and Grafana reads these stores alongside PostgreSQL usage data.](docs/diagrams/monitoring.svg)
+[![Prometheus scrapes Actuator, Alloy forwards logs to Loki and traces to Tempo, and Grafana reads these stores alongside PostgreSQL usage data.](docs/diagrams/monitoring.svg)](https://shubhgaur37.github.io/Prompt2App/monitoring.html)
 
 In **AI usage**, find **Investigate individual LLM calls** and select a **Trace ID**. Tempo shows the request timeline. Choose the log icon beside a span to search Loki for matching entries. **Open trace** on a matching log line takes you back to Tempo.
 

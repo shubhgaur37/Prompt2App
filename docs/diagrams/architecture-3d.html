@@ -29,6 +29,8 @@ aside p,.tools { color:#b4c5df; font-size:14px }
 small { font:600 12px ui-monospace,monospace; letter-spacing:.08em; color:#86e7da }
 ol { padding-left:22px; font-size:14px }
 li { padding:6px 0 6px 4px }
+li button { width:100%; text-align:left; background:transparent; border-color:transparent; padding:5px 7px; color:inherit; line-height:1.45 }
+li button[aria-pressed=true] { background:#193b48; color:#abfff0; border-color:#4a918c; font-weight:500 }
 li::marker { color:#86e7da; font-weight:bold }
 .tools { padding:10px 16px 16px; justify-content:center }
 .tools span { margin-right:auto }
@@ -48,7 +50,7 @@ li::marker { color:#86e7da; font-weight:bold }
 </defs>
 <g id="space"></g>
 </svg>
-<div class="tools"><span>Drag to rotate · Select a service</span>
+<div class="tools"><span>Drag to rotate · Select a service or step</span>
 <button aria-label="Rotate left" data-turn="-1">↶</button><button aria-label="Rotate right" data-turn="1">↷</button>
 <button id="reset">Reset view</button></div>
 </section>
@@ -63,6 +65,12 @@ const tiers = [
   {name:'Docker Compose', y:-205, color:'#c7a6ff'}
 ];
 const services = {
+  k8s: [1,'Kubernetes API','Pod control','Spring Boot uses the API to find, claim and delete pods and run commands inside them. Preview traffic goes through the proxy.'],
+  prom: [2,'Prometheus','Metrics','Scrapes the Spring Boot Actuator endpoint every 15 seconds.'],
+  alloy: [2,'Alloy','Logs and traces','Tails the backend log file and accepts OTLP spans from Spring Boot.'],
+  loki: [2,'Loki','Log storage','Stores the application logs forwarded by Alloy. Search for a trace ID to find related messages.'],
+  tempo: [2,'Tempo','Trace storage','Stores spans from Alloy so you can inspect model calls and deployment stages.'],
+  grafana: [2,'Grafana','Dashboards','Queries usage records, metrics, logs and traces. A trace ID connects a model call to its timeline.'],
   editor: [0,'React editor','Browser','The editor receives chat events from Spring Boot. Its preview iframe loads a separate project hostname.'],
   ai: [0,'AI model','External API','Spring AI supplies the file tree and tools. The model can request existing source files during generation.'],
   proxy: [1,'Reverse proxy','Node.js','The proxy looks up the project hostname in Redis. It forwards HTTP and hot reload traffic to Vite. Missing routes return HTTP 404.'],
@@ -81,17 +89,66 @@ const links = [
   ['api','db','Save chat and metadata','Generate'],
   ['api','files','Write project files','Generate'],
   ['api','redis','Acquire the project lock','Deploy'],
-  ['api','pod','Run build via Kubernetes','Deploy'],
+  ['api','k8s','Manage the project pod','Deploy'],
+  ['k8s','pod','Run commands in the runner and syncer','Deploy'],
   ['pod','files','Sync project files','Deploy'],
   ['editor','proxy','Open project URL','Preview'],
   ['proxy','redis','Look up hostname','Preview'],
-  ['proxy','pod','Forward to Vite','Preview']
+  ['proxy','pod','Forward to Vite','Preview'],
+  ['prom','api','Scrape Actuator','Monitor'],
+  ['api','alloy','Export OTLP spans and supply logs via the local log follower','Monitor'],
+  ['alloy','loki','Forward logs','Monitor'],
+  ['alloy','tempo','Batch and export spans','Monitor'],
+  ['grafana','prom','Query metrics','Monitor'],
+  ['grafana','loki','Search logs','Monitor'],
+  ['grafana','tempo','Inspect traces','Monitor'],
+  ['grafana','db','Read model usage','Monitor']
 ];
+// Each selectable step highlights existing connections without changing the layout.
 const flows = {
-  Overview:['Local stack','Select a service to see its connections. Each arrow points from the caller to the service it uses.', ['The browser runs the editor and contacts Spring Boot.','Kind runs the backend, routing and preview workloads.','Compose serves editor assets and persists files and data.'],'system'],
-  Generate:['Generate an app','The editor sends a prompt over the chat API.', ['Spring Boot asks the model for changes and runs file tools as needed.','Generated files go to MinIO. Chat events and file metadata go to PostgreSQL.','A saved edit triggers deployment. A text-only answer ends the stream.'],'generation'],
-  Deploy:['Build and deploy','Manual runs and automatic builds share the same deployment path.', ['Take the project lock in Redis. Reuse a healthy pod or claim an idle one.','Sync files from MinIO, install dependencies if needed and run the checks.','Once Vite responds, register its address in Redis. Return the preview URL.'],'deployment'],
-  Preview:['Open a preview','The browser loads a project URL on port 8090.', ['The proxy looks up the hostname in Redis.','A live route sends HTTP and WebSocket traffic to Vite. A missing route returns 404.','Reported activity renews a live route. Status polling leaves the timer alone.'],'previews']
+  Overview:['Local stack','Arrows point from each caller to the service it uses. Select a service or step to isolate its connections.',[
+    ['Nginx serves the editor. The browser contacts Spring Boot for chat and the proxy for previews.','web-editor editor-api editor-proxy'],
+    ['Spring Boot calls the model and saves chat, usage and files.','api-ai api-db api-files'],
+    ['Kind hosts the API, Redis, the proxy and the preview pool.','api-redis proxy-redis api-k8s k8s-pod proxy-pod']
+  ],'system'],
+  Generate:['Generate an app','One chat stream stays open through saving and any automatic build.',[
+    ['The editor sends a prompt. Spring Boot loads project context.','editor-api api-db'],
+    ['The model can request files with Read_Files. The next call includes the tool result.','api-ai api-files'],
+    ['SAVING precedes file writes to MinIO and chat persistence in PostgreSQL.','api-files api-db'],
+    ['A text reply ends here. File edits trigger BUILDING and deployment.','editor-api']
+  ],'generation'],
+  Deploy:['Build and deploy','Run Preview and automated builds use the same project lock.',[
+    ['Acquire the Redis lock. A competing manual request receives HTTP 409.','api-redis'],
+    ['Reuse a healthy pod or claim an idle pod through Kubernetes. The pool replenishes idle capacity.','api-k8s'],
+    ['The syncer mirrors files from MinIO into /app.','pod-files'],
+    ['The runner installs changed or missing dependencies, checks TypeScript and runs the build.','api-k8s k8s-pod'],
+    ['Once Vite responds on port 5173, register the route in Redis and return its URL.','api-redis editor-api']
+  ],'deployment'],
+  'Auto repair':['One repair attempt','Only an automatic build can send diagnostics back to the model.',[
+    ['Install, TypeScript or build exits 1–127 qualify once. Timeouts and lock conflicts skip repair.','api-k8s k8s-pod'],
+    ['Save the diagnostic on the same assistant message. Keep the original files and chat history.','api-db'],
+    ['Send the error and refreshed file tree to the model under the same generation ID.','api-ai'],
+    ['Save the edits and rebuild. No edits or another failure ends the stream with build-failed.','api-files pod-files api-k8s k8s-pod'],
+    ['On success, publish the preview route and stream its URL to the editor.','api-redis editor-api']
+  ],'generation'],
+  Preview:['Open a preview','The browser loads a project URL on port 8090.',[
+    ['The proxy looks up the project hostname in Redis.','editor-proxy proxy-redis'],
+    ['A live route forwards HTTP and WebSocket traffic to Vite. A missing route returns 404.','proxy-pod'],
+    ['Activity renews a live route. The editor polls Spring Boot every 10 seconds without renewing it.','proxy-redis editor-api api-redis'],
+    ['Fix issues sends browser errors as a new generation.','editor-api']
+  ],'previews'],
+  Cleanup:['Expire a preview','The reaper scans assigned pods every minute. Idle warm pods stay in the pool.',[
+    ['After 90 seconds of local inactivity the route expires. The status API reports it inactive.','api-redis editor-api'],
+    ['The reaper checks for stopped pods or two TCP refusals. An HTTP compilation error alone is insufficient.','api-k8s k8s-pod'],
+    ['Take the project lock and recheck the route. A deployment that wins first can reuse a healthy pod.','api-redis'],
+    ['Check pod identity and version before deletion. Record expiry in Redis after Kubernetes accepts deletion.','api-k8s k8s-pod api-redis']
+  ],'previews'],
+  Monitor:['Application signals','Optional local stack started with --observability.',[
+    ['Prometheus scrapes application metrics. Grafana charts request rates and latency.','prom-api grafana-prom'],
+    ['The startup script follows backend pod logs into a local file. Alloy forwards them to Loki.','api-alloy alloy-loki grafana-loki'],
+    ['Spring Boot exports spans via Alloy to Tempo.','api-alloy alloy-tempo grafana-tempo'],
+    ['Grafana reads usage from PostgreSQL. Follow a trace ID into Tempo and Loki.','grafana-db grafana-tempo grafana-loki']
+  ],'monitoring']
 };
 const svg = document.querySelector('svg');
 const scene = document.querySelector('#space');
@@ -99,9 +156,14 @@ const scene = document.querySelector('#space');
 const placement = {
   web: [-339, 185, -65], editor: [-82, 185, -65], ai: [185, 185, -65],
   proxy: [-340, 0, 0], redis: [-115, 0, 0], api: [110, 0, 0], db: [335, 0, 0],
-  pod: [-330, -175, 75], files: [105, -175, 75]
+  k8s: [-110, -87, 35], pod: [-330, -175, 75], files: [105, -175, 75]
 };
-let yaw, pitch, mode='Overview', selected=null;
+const monitoring = {
+  api:[-220,185,-65], alloy:[90,185,-65],
+  prom:[-335,0,0], loki:[-110,0,0], tempo:[110,0,0], db:[335,0,0],
+  grafana:[0,-175,75]
+};
+let yaw, pitch, step=null, mode='Overview', selected=null;
 function resetCamera() { yaw=-0.18; pitch=0.29; }
 resetCamera();
 function project(x,y,z) {
@@ -115,20 +177,28 @@ function draw() {
   const parts=[];
   const headings=[];
   const points={};
-  const active=links.filter(([a,b,,flow])=>selected ? a===selected || b===selected : mode==='Overview' || flow===mode);
+  const layout=mode==='Monitor'?monitoring:placement;
+  const focus=step===null?null:flows[mode][2][step][1].split(' ');
+  const active=links.filter(([a,b,,flow])=>{
+    if(!layout[a]||!layout[b])return false;
+    if(selected)return a===selected||b===selected;
+    if(mode==='Overview'&&!focus)return true;
+    const edge=a+'-'+b;
+    return focus?focus.includes(edge):flows[mode][2].some(([,edges])=>edges.split(' ').includes(edge));
+  });
   const visible=new Set(active.flatMap(([a,b])=>[a,b]));
   tiers.forEach((tier,i)=>{
     const x=[68,365,655][i];
     headings.push(`<circle cx="${x}" cy="560" r="6" fill="${tier.color}"/><text x="${x+15}" y="566" fill="${tier.color}" font-size="17" font-weight="550">${tier.name}</text>`);
   });
-  for(const [id,position] of Object.entries(placement)) points[id]=project(...position);
+  for(const [id,position] of Object.entries(layout)) points[id]=project(...position);
   for(const [from,to] of active) {
     const a=points[from], b=points[to];
     const mx=(a.x+b.x)/2;
     const my=(a.y+b.y)/2;
     const inset=Math.min(84*b.scale/Math.abs(mx-b.x), (my>b.y?40:33)*b.scale/Math.abs(my-b.y),0.97);
     const endX=b.x+(mx-b.x)*inset, endY=b.y+(my-b.y)*inset;
-    parts.push('<path d="M'+a.x+' '+a.y+' Q'+mx+' '+my+' '+endX+' '+endY+'" fill="none" stroke="#94f6e7" stroke-opacity=".72" stroke-width="2" marker-end="url(#arrow)"/>');
+    parts.push('<path d="M'+a.x+' '+a.y+' Q'+mx+' '+my+' '+endX+' '+endY+'" fill="none" stroke="#94f6e7" stroke-opacity="'+(selected||step!==null?1:.75)+'" stroke-width="'+(selected||step!==null?3:2)+'"  marker-end="url(#arrow)"/>');
   }
   for(const id of Object.keys(points).sort((a,b)=>points[a].depth-points[b].depth)) {
     const p=points[id], [tier,name,role]=services[id], color=tiers[tier].color;
@@ -146,20 +216,31 @@ function show() {
   document.querySelector('#topic').textContent=service?tiers[service[0]].name:'REQUEST FLOW';
   document.querySelector('h2').textContent=service?service[1]:title;
   document.querySelector('aside p').textContent=service?service[3]:intro;
-  const items=service?links.filter(([a,b])=>a===selected||b===selected).map(([a,b,action])=>services[a][1]+' → '+services[b][1]+' · '+action):steps;
-  document.querySelector('ol').replaceChildren(...items.map(item=>{
-    const li=document.createElement('li'); li.textContent=item; return li;
+  const items=service?links.filter(([a,b,,flow])=>(flow==='Monitor')===(mode==='Monitor')&&(a===selected||b===selected)).map(([a,b,action])=>services[a][1]+' → '+services[b][1]+' · '+action):steps;
+  document.querySelector('ol').replaceChildren(...items.map((item,index)=>{
+    const li=document.createElement('li');
+    if(service){li.textContent=item;return li}
+    const button=document.createElement('button');
+    button.textContent=item[0];
+    button.setAttribute('aria-pressed',step===index);
+    button.onclick=()=>{
+      step=step===index?null:index;
+      document.querySelectorAll('ol button').forEach((b,i)=>b.setAttribute('aria-pressed',step===i));
+      draw();
+    };
+    li.append(button);
+    return li;
   }));
   const more=document.querySelector('#more');
-  more.href=(service?'system':diagram)+'.html';
-  more.textContent=service||mode==='Overview'?'Explore the source map →':'Open flowchart →';
+  more.href=(service&&mode!=='Monitor'?'system':diagram)+'.html';
+  more.textContent=service&&mode!=='Monitor'||mode==='Overview'?'Explore the source map →':'Open flowchart →';
   document.querySelectorAll('nav button').forEach(button=>button.setAttribute('aria-pressed',!selected&&mode===button.textContent));
   draw();
 }
 for(const name of Object.keys(flows)) {
   const button=document.createElement('button');
   button.textContent=name;
-  button.onclick=()=>{mode=name;selected=null;show()};
+  button.onclick=()=>{mode=name;step=null;selected=null;show()};
   document.querySelector('nav').append(button);
 }
 function rotate(x,y) {
@@ -182,7 +263,7 @@ svg.onpointermove=event=>{
 };
 svg.onpointercancel=()=>{drag=null};
 svg.onpointerup=()=>{
-  if(drag&&!drag.moved){selected=drag.node===selected?null:drag.node;show()}
+  if(drag&&!drag.moved){step=null;selected=drag.node===selected?null:drag.node;show()}
   drag=null;
 };
 svg.onkeydown=event=>{
@@ -190,11 +271,11 @@ svg.onkeydown=event=>{
   if(turns[event.key]){event.preventDefault();svg.focus();rotate(...turns[event.key])}
   if((event.key==='Enter'||event.key===' ')&&event.target.dataset.id){
     event.preventDefault();const id=event.target.dataset.id;
-    selected=selected===id?null:id;show();scene.querySelector('[data-id="'+id+'"]').focus();
+    step=null;selected=selected===id?null:id;show();scene.querySelector('[data-id="'+id+'"]').focus();
   }
 };
 document.querySelectorAll('[data-turn]').forEach(button=>button.onclick=()=>rotate(Number(button.dataset.turn)*.25,0));
-document.querySelector('#reset').onclick=()=>{selected=null;resetCamera();show()};
+document.querySelector('#reset').onclick=()=>{selected=null;step=null;resetCamera();show()};
 show();
 </script>
 </body>
