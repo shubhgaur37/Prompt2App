@@ -27,7 +27,16 @@ Watch the editor stream file changes, then try the buttons in the preview. Ask f
 
 **Start the stack**
 
-- Start Docker Desktop. The React editor is a separate repository. Obtain the editor source and place the checkout at `../Prompt2AppFrontend` relative to this repository, or set `PROMPT2APP_FRONTEND_DIR` to its absolute path. The editor source must be published separately for a public source-based setup.
+- Start Docker Desktop.
+- Clone the backend and frontend repositories into the same parent directory, then enter the backend checkout.
+
+  ```bash
+  git clone --branch dev https://github.com/shubhgaur37/Prompt2App.git
+  git clone --branch dev https://github.com/shubhgaur37/Prompt2AppFrontend.git
+  cd Prompt2App
+  ```
+
+  The startup script finds the sibling `Prompt2AppFrontend` checkout automatically. If you use a different location, set `PROMPT2APP_FRONTEND_DIR` to its absolute path.
 - From the backend directory, run the startup script.
 
   ```bash
