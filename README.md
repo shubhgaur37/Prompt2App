@@ -58,10 +58,16 @@ Use this mode when developing Spring Boot locally.
 ```
 
 1. Close the previous startup script with **Ctrl+C** and stop any running IDE backend before switching modes.
-2. Run one of the commands above. It starts Docker Compose and Kind with Redis, the preview pool and reverse proxy. An existing Kubernetes backend is scaled to zero to avoid two instances sharing the same development environment.
+2. Run one of the commands above. It starts Docker Compose and Kind with Redis, the preview pool and reverse proxy. An existing Kubernetes backend is scaled to zero before starting the local JVM.
 3. Run the Spring Boot main class from IntelliJ using Java 21 and the repository root as the working directory. Spring reads credentials from the ignored Compose files and Fabric8 uses the selected Kind kubeconfig context.
 4. Set `PROMPT2APP_NAMESPACE` to the namespace printed by the startup script if you use a custom namespace. Set `OTLP_TRACING_ENABLED=false` when monitoring is disabled. With monitoring enabled, set `OTLP_TRACING_ENABLED=true` and `MANAGEMENT_ADDRESS=0.0.0.0` in the IDE environment for Docker-based Prometheus to reach Actuator.
 5. When the backend is healthy, open the editor at [localhost:5173](http://localhost:5173). Keep the startup script running for the Redis and reverse proxy port-forwards. Grafana is provisioned after Spring Boot creates its database tables.
+
+**Why scale the backend to zero?**
+
+Both Spring Boot instances would use the same PostgreSQL database, Redis routes and locks, MinIO files, and Kubernetes preview pool. Each would also run its own scheduled PodReaper job. The project locks coordinate competing operations, but running two copies during local development adds unnecessary contention and makes requests, logs and debugging harder to follow.
+
+Scaling to zero tells Kubernetes to terminate the backend pod while retaining its Deployment configuration. The local JVM then becomes the only backend instance. Redis, the reverse proxy, the preview pool and persistent data remain available. The full-stack startup command restores the backend Deployment to one replica.
 
 You can reuse the frontend and proxy images with `--local-backend --skip-build`. To return to the fully containerized setup, stop the IDE backend, close the startup script and run `./scripts/start-local.sh` again.
 
