@@ -39,8 +39,7 @@ compose=(docker compose -f compose/compose.yaml)
 
 # Initialise local credentials once. Subsequent starts reuse the same keys
 # so stored data and existing login tokens continue to work.
-llm_settings=(LLM_BASE_URL LLM_API_MODE LLM_MODEL LLM_TIMEOUT LLM_TEMPERATURE
-    LLM_REASONING_EFFORT LLM_RESPONSES_TEMPERATURE)
+llm_settings=(LLM_BASE_URL LLM_API_MODE LLM_MODEL)
 scripts/setup-preview-access.sh --credentials-only
 if [[ ! -f compose/backend.env ]]; then
     umask 077

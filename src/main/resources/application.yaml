@@ -114,21 +114,19 @@ spring:
       # The SDK appends /responses or /chat/completions to the selected base URL.
       base-url: ${LLM_BASE_URL:https://api.openai.com/v1}
       # Allow long code generations on either API while keeping calls below the MVC timeout.
-      timeout: ${LLM_TIMEOUT:5m}
+      timeout: 5m
       chat:
         # gpt-6.2-sol requires the Responses API to use reasoning and function tools together.
         # OpenRouter can use chat-completions with a provider-qualified model ID.
         api: ${LLM_API_MODE:responses}
         model: ${LLM_MODEL:gpt-6.2-sol}
-        temperature: ${LLM_TEMPERATURE:0.2}
+        temperature: 0.2
         # Request the final usage snapshot for the existing per-call telemetry advisor.
         stream-options:
           include-usage: true
       responses:
         model: ${LLM_MODEL:gpt-6.2-sol}
-        reasoning-effort: ${LLM_REASONING_EFFORT:low}
-        # Some reasoning models reject temperature. Supply a low value only for a compatible model.
-        temperature: ${LLM_RESPONSES_TEMPERATURE:}
+        reasoning-effort: low
 jwt:
   secret-key: ${JWT_SECRET_KEY}
 

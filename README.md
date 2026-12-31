@@ -88,7 +88,6 @@ Spring AI uses the same `OPENAI_API_KEY` setting for both providers. Put your Op
 LLM_BASE_URL=https://openrouter.ai/api/v1 \
 LLM_API_MODE=chat-completions \
 LLM_MODEL=particle-ai/particle-1:free \
-LLM_TEMPERATURE=0.2 \
 ./scripts/start-local.sh
 ```
 
@@ -96,7 +95,20 @@ If you keep an OpenRouter key under a separate variable in your shell, you can a
 
 The script saves settings supplied on the first run in the Git-ignored `compose/backend.env`. On later runs, explicitly supplied shell settings override saved provider settings for that startup. To return to OpenAI, use an OpenAI key and the default OpenAI endpoint, Responses API and model. See [the example settings](compose/backend.env.example) for persistent configuration.
 
-The Particle-1 example was verified with Spring AI streaming, a tool call and per-invocation token usage. Choose a model that supports streaming and tool calls. The default OpenAI Responses model uses low reasoning effort. Set `LLM_RESPONSES_TEMPERATURE` only for Responses models that accept it.
+**Model compatibility**
+
+- Select a model that supports streaming and function tools. Prompt2App also requests token usage in streaming responses. Providers may omit some usage fields, including cached tokens.
+- Models differ in supported API endpoints and sampling parameters. Chat Completions uses temperature 0.2, while reasoning models using Responses may reject temperature and use reasoning effort instead. Adjust the relevant Spring AI settings if a chosen model requires different options.
+- Check the provider's model catalog for current pricing and capability support. Free endpoints can be rate limited or temporarily unavailable.
+
+| Model | Isolated integration test |
+| --- | --- |
+| `particle-ai/particle-1:free` | Passed streaming, tool calling and usage reporting |
+| `z-ai/glm-5.3:free` | Upstream HTTP 429 |
+| `google/gemma-4-26b-a4b-it:free` | Upstream HTTP 429 |
+| `recursive/flint-v1.1:free` | No completed response before the probe was stopped |
+
+OpenAI's default Responses configuration was also verified to initialize correctly without a live paid request.
 
 </details>
 
