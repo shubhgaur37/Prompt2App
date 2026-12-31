@@ -10,6 +10,8 @@ public interface ProjectFileService {
 
     FileContentResponse getFileContent(Long projectId, String path);
 
+    byte[] downloadProjectZip(Long projectId);
+
     // added userId, due to async nature of the call
     void saveProjectFile(Long projectId, Long userId, String filePath, String content);
 }

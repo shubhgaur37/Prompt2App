@@ -22,11 +22,15 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.URLConnection;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipOutputStream;
 
 import static com.Shubh.Projects.Prompt2App.config.StorageConfig.PROJECTS;
 
@@ -69,6 +73,40 @@ public class ProjectFileServiceImpl implements ProjectFileService {
             }
             throw new IllegalStateException("Failed to read project file", e);
         }
+    }
+
+    @Override
+    public byte[] downloadProjectZip(Long projectId) {
+        projectRepository.findByIdAndDeletedAtIsNull(projectId).orElseThrow(
+                () -> new ResourceNotFoundException("Project", projectId.toString())
+        );
+        List<ProjectFile> files = projectFileRepository.findAllByProjectIdAndProjectDeletedAtIsNull(projectId);
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        try (ZipOutputStream zip = new ZipOutputStream(archive)) {
+            for (ProjectFile file : files) {
+                String path = normalizePath(file.getPath());
+                if (path.isEmpty()) continue; // An empty root folder marker is the archive root itself.
+                // ZIP entries must stay inside the extracted project directory.
+                if (path.startsWith("/") || path.contains("\\") || path.matches("^[A-Za-z]:.*")
+                        || Arrays.stream(path.split("/")).anyMatch(part -> part.isEmpty() || part.equals(".") || part.equals(".."))) {
+                    throw new IllegalStateException("Invalid archive file path: " + path);
+                }
+                zip.putNextEntry(new ZipEntry(path));
+                // Copy the original bytes from MinIO to preserve both source files and binary assets.
+                try (InputStream stream = minioClient.getObject(GetObjectArgs.builder()
+                        .bucket(PROJECTS)
+                        .object(file.getMinIoObjectKey())
+                        .build())) {
+                    stream.transferTo(zip);
+                }
+                zip.closeEntry();
+            }
+        } catch (Exception e) {
+            log.error("Failed to create ZIP for project {}", projectId, e);
+            throw new IllegalStateException("Failed to download project files", e);
+        }
+        // Return the completed ZIP so a failed file read cannot send a partial archive.
+        return archive.toByteArray();
     }
 
     @Override
