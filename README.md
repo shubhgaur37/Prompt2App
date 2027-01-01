@@ -195,11 +195,13 @@ The browser uses two connections. Spring Boot streams chat and build progress on
 <details open>
 <summary><strong>Generation and automatic repair</strong> · When does chat trigger a build?</summary>
 
-[![A prompt streams a reply. Saving file edits triggers deployment. One eligible failure can loop back to the model, while a second failure ends the request.](docs/diagrams/generation.svg)](https://shubhgaur37.github.io/Prompt2App/generation.html)
+[![Prompt context enters the model and tool loop. Saving file edits triggers deployment. Each failure streams diagnostics, and one eligible error can trigger repair.](docs/diagrams/generation.svg)](https://shubhgaur37.github.io/Prompt2App/generation.html)
 
-`POST /api/chat/stream` keeps one server-sent event stream open through generation, saving and deployment. The model can request existing files with `Read_Files`. A chat-only answer finishes after saving.
+`POST /api/chat/stream` keeps one server-sent event stream open through generation, saving and deployment. The model can request existing files with `Read_Files`. Spring AI appends each assistant tool call and its tool result to the next `ChatClientRequest`. The file tree and optional build diagnostics are added once per attempt, while telemetry observes every model call. A chat-only answer finishes after saving.
 
-If dependency installation, TypeScript or the build exits with code 1–127, the backend can send diagnostics back to the model **once**. The repair reuses the generation ID and appends events to the same assistant message. If the repair produces no edits or the next build fails, the user can still read the saved chat and diagnostics.
+[Interactive request and response sequence with advisor ordering](https://shubhgaur37.github.io/Prompt2App/advisor-chain.html) · [Static advisor sequence](docs/diagrams/advisor-chain.svg)
+
+If dependency installation, TypeScript or the build exits with code 1–127, the backend can send diagnostics back to the model **once**. The repair reuses the generation ID and appends events to the same assistant message. Every failed deployment saves and streams its diagnostics immediately. The frontend receives the final `build-failed` event if the error is ineligible for repair, the single retry fails, or the repair produces no edits.
 
 Browser errors follow a separate path. **Fix issues** sends the collected runtime errors together as a new generation.
 
@@ -212,9 +214,9 @@ Browser errors follow a separate path. **Fix issues** sends the collected runtim
 
 [![Deployment takes a project lock, reuses a healthy pod or claims an idle one, builds the project and checks Vite before registering a route.](docs/diagrams/deployment.svg)](https://shubhgaur37.github.io/Prompt2App/deployment.html)
 
-Automatic deployment and **Run Preview** use the same project lock. A competing manual deployment receives HTTP 409. Kubernetes maintains **two idle pods** and replaces each one as it is claimed.
+Automatic deployment, **Run Preview**, dependency refresh, project deletion and the PodReaper share the same Redis project lock. Project busy means another operation holds the lock or the current operation lost ownership. Manual callers receive HTTP 409, and automatic deployment reports the conflict via SSE without an LLM repair. Kubernetes maintains **two idle pods** and replaces each one as it is claimed.
 
-The syncer copies files from MinIO into the runner’s workspace. The runner installs dependencies when the saved package hash or installed modules are missing, or when `package.json` changes. It runs `tsc --noEmit` and `pnpm run build`. Spring Boot waits for Vite to respond before registering the route and returning the preview URL.
+The syncer copies files from MinIO into the runner’s workspace. The runner installs dependencies when the saved package hash or installed modules are missing, or when `package.json` changes. It runs `tsc --noEmit` and `pnpm run build`. Spring Boot waits for Vite to respond before registering the route and returning the preview URL. If readiness times out after 30 seconds, the backend reads the last 80 lines of `/app/dev.log`, reports the diagnostics and ends automatic deployment without repair. Manual deployment failures return an HTTP error.
 
 [Interactive deployment flow](https://shubhgaur37.github.io/Prompt2App/deployment.html) · [Deployment service](src/main/java/com/Shubh/Projects/Prompt2App/service/impl/KubernetesDeploymentService.java) · [Warm pool](k8s/dev/preview-pods.yml)
 
