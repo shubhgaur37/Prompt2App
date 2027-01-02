@@ -69,7 +69,7 @@ Both Spring Boot instances would use the same PostgreSQL database, Redis routes 
 
 Scaling to zero tells Kubernetes to terminate the backend pod while retaining its Deployment configuration. The local JVM then becomes the only backend instance. Redis, the reverse proxy, the preview pool and persistent data remain available. The full-stack startup command restores the backend Deployment to one replica.
 
-You can reuse the frontend and proxy images with `--local-backend --skip-build`. To return to the fully containerized setup, stop the IDE backend, close the startup script and run `./scripts/start-local.sh` again.
+When you change Spring Boot code in local-backend mode, rebuild and restart the IntelliJ backend. Keep the startup script running so Redis and the preview proxy remain reachable. You can reuse the frontend and proxy images with `--local-backend --skip-build` when their code has not changed. To return to the fully containerized setup, stop the IDE backend, close the startup script and run `./scripts/start-local.sh` again.
 
 | Component | Full stack | Local backend |
 | --- | --- | --- |
@@ -146,7 +146,18 @@ Set `PROMPT2APP_NAMESPACE` in the shell to override the namespace for a run. The
 <details>
 <summary><strong>Restart or stop the local stack</strong></summary>
 
-Use `./scripts/start-local.sh --skip-build` to reuse existing images. Omit the flag after changing application code. Both backend modes accept `--observability` and `--skip-build` (when their required images already exist).
+Use `./scripts/start-local.sh --skip-build` to reuse existing images. Both backend modes accept `--observability` and `--skip-build` when their required images already exist. Whether a rebuild is required depends on which component changed.
+
+| Changes made | What to do |
+| --- | --- |
+| Spring Boot code in IntelliJ mode (`--local-backend`) | Rebuild and restart the IDE backend. Leave the startup script running. |
+| Spring Boot code or backend Dockerfile in full-stack mode | Restart the startup script without `--skip-build` to build and load the updated backend image. |
+| Editor frontend or its Dockerfile | Restart the startup script without `--skip-build` to compile the frontend and rebuild its image. |
+| Reverse proxy code or its Dockerfile | Restart the startup script without `--skip-build` to build and load the updated proxy image. |
+| Kubernetes or Compose configuration only | Reapply or restart the affected services. Existing images can be reused if their contents have not changed. |
+| Generated React project files | The normal MinIO synchronization and preview update flow handles these changes. No platform image rebuild is needed. |
+
+When restarting the script, close the previous invocation with **Ctrl+C** and stop the IDE backend if it is running. Keep the same mode and observability flags for the new invocation.
 
 Press **Ctrl+C** to close the port-forwards and optional log follower. The containers keep running. To stop the default local stack while retaining its volumes, run the following commands.
 
