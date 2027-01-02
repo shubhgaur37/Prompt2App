@@ -3675,9 +3675,39 @@ flowchart TD
 
 The local JVM reads the ignored credentials files in `compose/` and uses the current Kind kubeconfig context for Kubernetes API calls. Redis listens inside Kind, so its Service is forwarded to localhost:6379. PostgreSQL and MinIO already expose their local Compose ports. Preview traffic continues to use the proxy at port 8090.
 
-With `--observability`, the startup script starts the collectors first and waits in the background for the local Actuator health endpoint before provisioning Grafana. The IDE sets `MANAGEMENT_ADDRESS=0.0.0.0` to permit Prometheus in Docker to scrape the host, and uses the default localhost OTLP endpoint. Alloy reads the local Logback file directly.
+With `--observability`, the startup script starts the collectors first and waits in the background for the local Actuator health endpoint before provisioning Grafana. Set `OTLP_TRACING_ENABLED=true` in IntelliJ to export traces to the default localhost OTLP endpoint. Set `MANAGEMENT_ADDRESS=0.0.0.0` to allow Prometheus in Docker to scrape the host. Alloy reads the local Logback file directly.
 
 Stop the IDE backend and close the script before returning to the full-stack command, which restores one backend replica and forwards ports 8080 and 8081 instead of Redis. Use `--skip-build` only when the required images already exist.
+
+#### Why did Spring Boot report that port 8081 was already in use?
+
+On 2 January 2027, we started the stack with `--observability` and then tried to start Spring Boot from IntelliJ. Tomcat initialized the API on port 8080, but the second Tomcat server for Actuator failed to bind to port 8081 and Spring Boot shut down.
+
+We checked the host ports with:
+
+```bash
+lsof -nP -iTCP:8080 -sTCP:LISTEN
+lsof -nP -iTCP:8081 -sTCP:LISTEN
+```
+
+Both commands showed the same `kubectl` process (PID 44074). The regular startup script had already forwarded the Kind backend's API and Actuator ports. Prometheus was ready to scrape Actuator through that forward. Starting another Spring Boot instance on the same host ports caused the conflict.
+
+| Host port | Full-stack mode | Local-backend mode |
+| ---: | --- | --- |
+| 8080 | kubectl forwards to the Kind backend API | IntelliJ Spring Boot API |
+| 8081 | kubectl forwards to the Kind backend Actuator | IntelliJ Spring Boot Actuator |
+| 6379 | Redis stays inside Kind | kubectl forwards Redis for the local JVM |
+| 8090 | kubectl forwards the preview proxy | Same preview proxy forward |
+
+To switch to IntelliJ mode with monitoring, close the existing startup script with Ctrl+C. This stops its port-forwards. Then run:
+
+```bash
+./scripts/start-local.sh --local-backend --observability --skip-build
+```
+
+The `--local-backend` flag scales the backend Deployment to zero and leaves ports 8080 and 8081 free for IntelliJ. Start the local backend with the observability settings above. Keep the script running to retain the Redis and preview forwards.
+
+The two flags have separate purposes. `--observability` starts monitoring, and `--local-backend` selects where Spring Boot runs. `--skip-build` reuses existing Docker images. When only Spring Boot source changes in IntelliJ mode, rebuild and restart the local JVM while leaving the script running. If the editor frontend or reverse proxy changes, restart the script without `--skip-build` so the updated images are built. The [README's restart instructions](../README.md#run-the-backend-from-intellij) explain the other component cases.
 
 The frontend is a separate checkout. Both startup modes build it from `../Prompt2AppFrontend` by default, or the directory specified with `PROMPT2APP_FRONTEND_DIR`. For production, publishing frontend and backend images (or deploying the frontend independently) will let users run the application without local source builds.
 
